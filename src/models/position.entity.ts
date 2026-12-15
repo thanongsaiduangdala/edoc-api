@@ -1,0 +1,72 @@
+import {
+  Check,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  OneToMany,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import type { OrgUnit } from './org-unit.entity';
+import type { Role } from './role.entity';
+import type { UserPosition } from './user-position.entity';
+
+@Entity('position')
+@Check('ck_position_not_own_manager', `"reports_to_position_id" IS NULL OR "reports_to_position_id" <> "id"`)
+@Check('ck_position_level', `"level" BETWEEN 0 AND 4`)
+export class Position {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Index('ix_position_org_unit_id')
+  @Column({ type: 'int' })
+  org_unit_id: number;
+
+  @ManyToOne('OrgUnit', (u: OrgUnit) => u.positions, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'org_unit_id' })
+  org_unit?: OrgUnit;
+
+  @Index('uq_position_code', { unique: true })
+  @Column({ type: 'varchar', length: 20 })
+  code: string;
+
+  @Index('ix_position_reports_to')
+  @Column({ type: 'int', nullable: true })
+  reports_to_position_id: number | null;
+
+  @ManyToOne('Position', { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'reports_to_position_id' })
+  reports_to?: Position | null;
+
+  @Column({ type: 'varchar', length: 150 })
+  title: string;
+
+  @Column({ type: 'smallint' })
+  level: number;
+
+  @Column({ type: 'boolean', default: false })
+  is_c_level: boolean;
+
+  @Index('ix_position_role_id')
+  @Column({ type: 'int', nullable: true })
+  role_id: number | null;
+
+  @ManyToOne('Role', { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'role_id' })
+  role?: Role | null;
+
+  @Column({ type: 'boolean', default: true })
+  is_active: boolean;
+
+  @OneToMany('UserPosition', (up: UserPosition) => up.position)
+  holders?: UserPosition[];
+
+  @CreateDateColumn({ type: 'timestamptz' })
+  created_at: Date;
+
+  @UpdateDateColumn({ type: 'timestamptz' })
+  updated_at: Date;
+}

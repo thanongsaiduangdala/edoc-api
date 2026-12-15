@@ -8,15 +8,18 @@ describe('AppController', () => {
   beforeEach(async () => {
     const app: TestingModule = await Test.createTestingModule({
       controllers: [AppController],
-      providers: [AppService],
+      providers: [
+        {
+          provide: AppService,
+          useValue: { health: async () => ({ service: 'edoc-api', status: 'ok', database: 'up' }) },
+        },
+      ],
     }).compile();
 
     appController = app.get<AppController>(AppController);
   });
 
-  describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(appController.getHello()).toBe('Hello World!');
-    });
+  it('reports health', async () => {
+    await expect(appController.health()).resolves.toMatchObject({ status: 'ok', database: 'up' });
   });
 });

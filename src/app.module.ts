@@ -1,10 +1,67 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { typeOrmOptions } from './common/db/db.service';
+import { PermissionsGuard } from './common/guards/roles.guard';
+import { AuthMiddleware } from './common/middleware/auth.middleware';
+import { LoggerMiddleware } from './common/middleware/logger.middleware';
+import { AuthModule } from './modules/auth/auth.module';
+import { HrmsModule } from './modules/hrms/hrms.module';
+import { OrgUnitModule } from './modules/org-unit/org-unit.module';
+import { PermissionModule } from './modules/permission/permission.module';
+import { PositionModule } from './modules/position/position.module';
+import { RoleModule } from './modules/role/role.module';
+import { UserPositionModule } from './modules/user-position/user-position.module';
+import { UserRefModule } from './modules/user-ref/user-ref.module';
+import { SeedService } from './seeds/seed.service';
+import { SharedModule } from './shared/shared.module';
 
 @Module({
-  imports: [],
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true, envFilePath: '.env' }),
+    TypeOrmModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => typeOrmOptions(config),
+    }),
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
+    SharedModule,
+    AuthModule,
+    UserRefModule,
+    OrgUnitModule,
+    PositionModule,
+    UserPositionModule,
+    RoleModule,
+    PermissionModule,
+    HrmsModule,
+  ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    SeedService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
+  ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(LoggerMiddleware).forRoutes('{*splat}');
+    consumer
+      .apply(AuthMiddleware)
+      .exclude(
+        { path: '/', method: RequestMethod.GET },
+        { path: 'auth/login', method: RequestMethod.POST },
+        { path: 'auth/refresh', method: RequestMethod.POST },
+        { path: 'auth/get-key', method: RequestMethod.GET },
+        { path: 'auth/sso/config', method: RequestMethod.GET },
+        { path: 'auth/sso/login', method: RequestMethod.POST },
+        'docs',
+        'docs/{*splat}',
+        'docs-json',
+      )
+      .forRoutes('{*splat}');
+  }
+}
