@@ -17,7 +17,6 @@ export class AuthController {
   @Post('login')
   @HttpCode(200)
   @Throttle(LOGIN_LIMIT)
-  @ApiOperation({ summary: 'Sign in with email and password. Returns an RS512 access token and a refresh token.' })
   login(@Body() dto: LoginDto, @Req() req: Request) {
     return this.authService.login(dto, req.ip);
   }
@@ -25,7 +24,6 @@ export class AuthController {
   @Post('refresh')
   @HttpCode(200)
   @Throttle(LOGIN_LIMIT)
-  @ApiOperation({ summary: 'Get a new token pair from a refresh token' })
   refresh(@Body() dto: RefreshTokenDto) {
     return this.authService.refresh(dto.refreshToken);
   }
@@ -39,20 +37,17 @@ export class AuthController {
   @Post('sso/login')
   @HttpCode(200)
   @Throttle(LOGIN_LIMIT)
-  @ApiOperation({ summary: 'Sign in with an id_token from the SSO provider (Keycloak / Azure AD / ADFS)' })
   ssoLogin(@Body() dto: SsoLoginDto, @Req() req: Request) {
     return this.authService.ssoLogin(dto.id_token, req.ip);
   }
 
   @Get('get-key')
-  @ApiOperation({ summary: 'RS512 public key, for other services that verify E-Doc tokens' })
   getKey() {
     return this.authService.getKey();
   }
 
   @Get('me')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'The signed-in user with role, permissions and positions' })
   me(@CurrentUser() user: AuthUser) {
     return this.authService.me(user);
   }
@@ -60,7 +55,6 @@ export class AuthController {
   @Post('logout')
   @HttpCode(200)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Sign out on every device (all tokens of this user stop working)' })
   logout(@CurrentUser() user: AuthUser) {
     return this.authService.logout(user.id);
   }
@@ -68,7 +62,6 @@ export class AuthController {
   @Post('change-password')
   @HttpCode(200)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Change my password. Other sessions end; returns fresh tokens.' })
   changePassword(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
     return this.authService.changePassword(user, dto);
   }
