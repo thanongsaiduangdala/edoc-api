@@ -7,11 +7,14 @@ import {
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
+  SelectQueryBuilder,
   UpdateDateColumn,
 } from 'typeorm';
 import { PositionSource } from '../common/enums/user-management.enum';
 import type { Position } from './position.entity';
 import type { UserRef } from './user-ref.entity';
+
+export const HELD_TODAY_SQL = `up.start_date <= CURRENT_DATE AND (up.end_date IS NULL OR up.end_date >= CURRENT_DATE)`;
 
 @Entity('user_position')
 @Check('ck_user_position_dates', `"end_date" IS NULL OR "end_date" >= "start_date"`)
@@ -56,4 +59,24 @@ export class UserPosition {
 
   @UpdateDateColumn({ type: 'timestamptz' })
   updated_at: Date;
+
+  // ---------- Links (joins). Expect user_position to be aliased as "up". ----------
+
+  /** user_position → position (as "p") → org_unit (as "ou") */
+  static withPositionAndOrgUnit(qb: SelectQueryBuilder<UserPosition>) {
+    return qb.innerJoinAndSelect('up.position', 'p').innerJoinAndSelect('p.org_unit', 'ou');
+  }
+
+  /** user_position → user_ref (as "u"): only the summary fields, deleted users included */
+  static withUserSummary(qb: SelectQueryBuilder<UserPosition>, fields: string[] = ['id', 'full_name', 'display_name', 'email']) {
+    return qb
+      .leftJoin('up.user', 'u')
+      .addSelect(fields.map((f) => `u.${f}`))
+      .withDeleted();
+  }
+
+  /** Only rows held today */
+  static whereHeldToday(qb: SelectQueryBuilder<UserPosition>) {
+    return qb.andWhere(HELD_TODAY_SQL);
+  }
 }

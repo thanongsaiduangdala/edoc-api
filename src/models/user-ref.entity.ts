@@ -1,4 +1,5 @@
 import {
+  Brackets,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -8,11 +9,21 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  SelectQueryBuilder,
   UpdateDateColumn,
 } from 'typeorm';
 import { AuthSource } from '../common/enums/user-management.enum';
 import type { Role } from './role.entity';
-import type { UserPosition } from './user-position.entity';
+import { HELD_TODAY_SQL, type UserPosition } from './user-position.entity';
+
+export const EFFECTIVE_ROLE_SQL = `COALESCE(u.role_id, (
+  SELECT p.role_id FROM user_position up
+  JOIN position p ON p.id = up.position_id
+  WHERE up.user_id = u.id
+    AND ${HELD_TODAY_SQL}
+    AND p.is_active AND p.role_id IS NOT NULL
+  ORDER BY up.is_primary DESC, up.is_acting ASC, up.start_date DESC, up.id DESC
+  LIMIT 1))`;
 
 @Entity('user_ref')
 @Index('uq_user_ref_email', ['email'], { unique: true, where: '"email" IS NOT NULL AND "deleted_at" IS NULL' })
@@ -98,4 +109,39 @@ export class UserRef {
 
   @DeleteDateColumn({ type: 'timestamptz', nullable: true })
   deleted_at: Date | null;
+
+  static whereEffectiveRole(qb: SelectQueryBuilder<UserRef>, roleId: number) {
+    return qb.andWhere(`${EFFECTIVE_ROLE_SQL} = :rid`, { rid: roleId });
+  }
+
+  static whereInOrgUnit(qb: SelectQueryBuilder<UserRef>, orgUnitId: number) {
+    return qb.andWhere(
+      `EXISTS (SELECT 1 FROM user_position up
+               JOIN position p ON p.id = up.position_id
+               WHERE up.user_id = u.id AND p.org_unit_id = :ou AND ${HELD_TODAY_SQL})`,
+      { ou: orgUnitId },
+    );
+  }
+
+  static whereSearch(qb: SelectQueryBuilder<UserRef>, search: string) {
+    const s = `%${search}%`;
+    return qb.andWhere(
+      new Brackets((w) =>
+        w
+          .where('u.full_name ILIKE :s', { s })
+          .orWhere('u.display_name ILIKE :s', { s })
+          .orWhere('u.email ILIKE :s', { s })
+          .orWhere('u.phone ILIKE :s', { s })
+          .orWhere('u.employee_code ILIKE :s', { s })
+          .orWhere(
+            `EXISTS (SELECT 1 FROM user_position up
+                     JOIN position p ON p.id = up.position_id
+                     JOIN org_unit ou ON ou.id = p.org_unit_id
+                     WHERE up.user_id = u.id AND ${HELD_TODAY_SQL}
+                       AND (p.title ILIKE :s OR ou.name_lo ILIKE :s OR ou.name_en ILIKE :s))`,
+            { s },
+          ),
+      ),
+    );
+  }
 }

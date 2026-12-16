@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { Brackets, DataSource, EntityManager, In } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 import { ROLE_MANAGER_PERMISSION } from '../../common/constants/permission-catalog';
 import { AuthSource, UserStatus } from '../../common/enums/user-management.enum';
 import type { AuthUser } from '../../common/interfaces/jwt-payload.interface';
@@ -13,9 +13,9 @@ import { FindUsersDto, ResetPasswordDto, SetUserRoleDto, UpdateUserRefDto } from
 import { Role } from '../../models/role.entity';
 import { UserPosition } from '../../models/user-position.entity';
 import { UserRef } from '../../models/user-ref.entity';
-import { AccessService, EFFECTIVE_ROLE_SQL } from '../../shared/access.service';
+import { AccessService } from '../../shared/access.service';
 import { addDays, today } from '../../shared/functions/date';
-import { HELD_TODAY_SQL, UserPositionService } from '../user-position/user-position.service';
+import { UserPositionService } from '../user-position/user-position.service';
 
 export function statusOf(u: Pick<UserRef, 'is_active' | 'is_locked'>): UserStatus {
   if (u.is_locked) return UserStatus.LOCKED;
@@ -39,34 +39,9 @@ export class UserRefService {
     if (q.status === UserStatus.INACTIVE) qb.andWhere('u.is_active = false');
     if (q.status === UserStatus.LOCKED) qb.andWhere('u.is_locked = true');
     if (q.auth_source) qb.andWhere('u.auth_source = :src', { src: q.auth_source });
-    if (q.role_id) qb.andWhere(`${EFFECTIVE_ROLE_SQL} = :rid`, { rid: q.role_id });
-    if (q.org_unit_id) {
-      qb.andWhere(
-        `EXISTS (SELECT 1 FROM user_position up JOIN position p ON p.id = up.position_id
-                 WHERE up.user_id = u.id AND p.org_unit_id = :ou AND ${HELD_TODAY_SQL})`,
-        { ou: q.org_unit_id },
-      );
-    }
-    if (q.search) {
-      const s = `%${q.search}%`;
-      qb.andWhere(
-        new Brackets((w) =>
-          w
-            .where('u.full_name ILIKE :s', { s })
-            .orWhere('u.display_name ILIKE :s', { s })
-            .orWhere('u.email ILIKE :s', { s })
-            .orWhere('u.phone ILIKE :s', { s })
-            .orWhere('u.employee_code ILIKE :s', { s })
-            .orWhere(
-              `EXISTS (SELECT 1 FROM user_position up JOIN position p ON p.id = up.position_id
-                       JOIN org_unit ou ON ou.id = p.org_unit_id
-                       WHERE up.user_id = u.id AND ${HELD_TODAY_SQL}
-                         AND (p.title ILIKE :s OR ou.name_lo ILIKE :s OR ou.name_en ILIKE :s))`,
-              { s },
-            ),
-        ),
-      );
-    }
+    if (q.role_id) UserRef.whereEffectiveRole(qb, q.role_id);
+    if (q.org_unit_id) UserRef.whereInOrgUnit(qb, q.org_unit_id);
+    if (q.search) UserRef.whereSearch(qb, q.search);
     qb.orderBy('u.full_name', q.sort === 'desc' ? 'DESC' : 'ASC').addOrderBy('u.id', 'ASC');
     const [rows, total] = await qb.skip((q.page - 1) * q.limit).take(q.limit).getManyAndCount();
     return paginate(await this.views(rows), total, q.page, q.limit);
@@ -80,12 +55,11 @@ export class UserRefService {
 
   async positions(id: number, all = false) {
     await this.findOne(id);
-    const qb = this.dataSource.manager
-      .createQueryBuilder(UserPosition, 'up')
-      .innerJoinAndSelect('up.position', 'p')
-      .innerJoinAndSelect('p.org_unit', 'ou')
-      .where('up.user_id = :id', { id });
-    if (!all) qb.andWhere(HELD_TODAY_SQL);
+    const qb = UserPosition.withPositionAndOrgUnit(this.dataSource.manager.createQueryBuilder(UserPosition, 'up')).where(
+      'up.user_id = :id',
+      { id },
+    );
+    if (!all) UserPosition.whereHeldToday(qb);
     return qb.orderBy('up.start_date', 'DESC').getMany();
   }
 

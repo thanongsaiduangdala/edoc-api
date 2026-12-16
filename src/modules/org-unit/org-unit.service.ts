@@ -41,10 +41,7 @@ export class OrgUnitService {
   ) {}
 
   async findAll(q: FindOrgUnitsDto) {
-    const qb = this.dataSource.manager
-      .createQueryBuilder(OrgUnit, 'ou')
-      .leftJoin('ou.parent', 'parent')
-      .addSelect(['parent.id', 'parent.code', 'parent.name_lo', 'parent.name_en']);
+    const qb = OrgUnit.withParentSummary(this.dataSource.manager.createQueryBuilder(OrgUnit, 'ou'));
     if (q.kind) qb.andWhere('ou.kind = :kind', { kind: q.kind });
     if (q.parent_id) qb.andWhere('ou.parent_id = :pid', { pid: q.parent_id });
     if (q.is_active !== undefined) qb.andWhere('ou.is_active = :act', { act: q.is_active });
@@ -95,11 +92,7 @@ export class OrgUnitService {
 
     let byUnit = new Map<number, unknown[]>();
     if (includePositions) {
-      const rows = await this.dataSource.manager
-        .createQueryBuilder(Position, 'p')
-        .innerJoinAndSelect('p.org_unit', 'ou')
-        .leftJoinAndSelect('p.role', 'r')
-        .leftJoinAndSelect('p.reports_to', 'rt')
+      const rows = await Position.withDetails(this.dataSource.manager.createQueryBuilder(Position, 'p'))
         .orderBy('p.level', 'ASC')
         .addOrderBy('p.code', 'ASC')
         .getMany();

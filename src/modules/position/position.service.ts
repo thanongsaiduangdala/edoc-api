@@ -14,7 +14,7 @@ import { Role } from '../../models/role.entity';
 import { UserPosition } from '../../models/user-position.entity';
 import { AccessService } from '../../shared/access.service';
 import { addDays, today } from '../../shared/functions/date';
-import { HELD_TODAY_SQL, UserPositionService } from '../user-position/user-position.service';
+import { UserPositionService } from '../user-position/user-position.service';
 
 export interface HolderView {
   user_position_id: number;
@@ -43,9 +43,7 @@ export class PositionService {
     if (q.level !== undefined) qb.andWhere('p.level = :lv', { lv: q.level });
     if (q.role_id) qb.andWhere('p.role_id = :rid', { rid: q.role_id });
     if (q.is_active !== undefined) qb.andWhere('p.is_active = :act', { act: q.is_active });
-    if (q.vacant !== undefined) {
-      qb.andWhere(`${q.vacant ? 'NOT ' : ''}EXISTS (SELECT 1 FROM user_position up WHERE up.position_id = p.id AND ${HELD_TODAY_SQL})`);
-    }
+    if (q.vacant !== undefined) Position.whereVacant(qb, q.vacant);
     if (q.search) {
       const s = `%${q.search}%`;
       qb.andWhere(
@@ -176,11 +174,7 @@ export class PositionService {
 
 
   private baseQuery() {
-    return this.dataSource.manager
-      .createQueryBuilder(Position, 'p')
-      .innerJoinAndSelect('p.org_unit', 'ou')
-      .leftJoinAndSelect('p.role', 'r')
-      .leftJoinAndSelect('p.reports_to', 'rt');
+    return Position.withDetails(this.dataSource.manager.createQueryBuilder(Position, 'p'));
   }
 
   async views(rows: Position[]) {
@@ -211,13 +205,11 @@ export class PositionService {
   private async holderRows(positionIds: number[], all: boolean): Promise<Map<number, HolderView[]>> {
     const map = new Map<number, HolderView[]>();
     if (!positionIds.length) return map;
-    const qb = this.dataSource.manager
-      .createQueryBuilder(UserPosition, 'up')
-      .leftJoin('up.user', 'u')
-      .addSelect(['u.id', 'u.full_name', 'u.display_name', 'u.email'])
-      .withDeleted()
-      .where('up.position_id IN (:...ids)', { ids: positionIds });
-    if (!all) qb.andWhere(HELD_TODAY_SQL);
+    const qb = UserPosition.withUserSummary(this.dataSource.manager.createQueryBuilder(UserPosition, 'up')).where(
+      'up.position_id IN (:...ids)',
+      { ids: positionIds },
+    );
+    if (!all) UserPosition.whereHeldToday(qb);
     const rows = await qb.orderBy('up.is_acting', 'ASC').addOrderBy('up.start_date', 'DESC').getMany();
     for (const r of rows) {
       const list = map.get(r.position_id) ?? [];

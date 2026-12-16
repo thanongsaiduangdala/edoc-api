@@ -8,6 +8,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  SelectQueryBuilder,
   UpdateDateColumn,
 } from 'typeorm';
 import { OrgUnitKind } from '../common/enums/user-management.enum';
@@ -62,4 +63,8 @@ export class OrgUnit {
 
   @UpdateDateColumn({ type: 'timestamptz' })
   updated_at: Date;
+
+  static withParentSummary(qb: SelectQueryBuilder<OrgUnit>) {
+    return qb.leftJoin('ou.parent', 'parent').addSelect(['parent.id', 'parent.code', 'parent.name_lo', 'parent.name_en']);
+  }
 }

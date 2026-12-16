@@ -8,11 +8,12 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  SelectQueryBuilder,
   UpdateDateColumn,
 } from 'typeorm';
 import type { OrgUnit } from './org-unit.entity';
 import type { Role } from './role.entity';
-import type { UserPosition } from './user-position.entity';
+import { HELD_TODAY_SQL, type UserPosition } from './user-position.entity';
 
 @Entity('position')
 @Check('ck_position_not_own_manager', `"reports_to_position_id" IS NULL OR "reports_to_position_id" <> "id"`)
@@ -69,4 +70,17 @@ export class Position {
 
   @UpdateDateColumn({ type: 'timestamptz' })
   updated_at: Date;
+
+  static withDetails(qb: SelectQueryBuilder<Position>) {
+    return qb
+      .innerJoinAndSelect('p.org_unit', 'ou')
+      .leftJoinAndSelect('p.role', 'r')
+      .leftJoinAndSelect('p.reports_to', 'rt');
+  }
+
+  static whereVacant(qb: SelectQueryBuilder<Position>, vacant: boolean) {
+    return qb.andWhere(
+      `${vacant ? 'NOT ' : ''}EXISTS (SELECT 1 FROM user_position up WHERE up.position_id = p.id AND ${HELD_TODAY_SQL})`,
+    );
+  }
 }

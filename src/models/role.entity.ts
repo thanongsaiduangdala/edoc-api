@@ -11,6 +11,11 @@ import {
 } from 'typeorm';
 import type { Permission } from './permission.entity';
 
+export const roleHasPermissionSql = (roleIdSql: string, keyParam: string) => `EXISTS (
+  SELECT 1 FROM role_permission rp
+  JOIN permission pm ON pm.id = rp.permission_id
+  WHERE pm.key = ${keyParam} AND rp.role_id = ${roleIdSql})`;
+
 @Entity('role')
 @Check('ck_role_clearance', `"clearance" BETWEEN 0 AND 3`)
 export class Role {

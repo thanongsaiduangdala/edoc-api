@@ -23,8 +23,6 @@ export interface AssignInput {
   source?: PositionSource;
 }
 
-export const HELD_TODAY_SQL = `up.start_date <= CURRENT_DATE AND (up.end_date IS NULL OR up.end_date >= CURRENT_DATE)`;
-
 @Injectable()
 export class UserPositionService {
   constructor(
@@ -99,12 +97,8 @@ export class UserPositionService {
 
   async heldToday(userIds: number[], m?: EntityManager): Promise<UserPosition[]> {
     if (!userIds.length) return [];
-    return (m ?? this.dataSource.manager)
-      .createQueryBuilder(UserPosition, 'up')
-      .innerJoinAndSelect('up.position', 'p')
-      .innerJoinAndSelect('p.org_unit', 'ou')
-      .where('up.user_id IN (:...ids)', { ids: userIds })
-      .andWhere(HELD_TODAY_SQL)
+    const qb = UserPosition.withPositionAndOrgUnit((m ?? this.dataSource.manager).createQueryBuilder(UserPosition, 'up'));
+    return UserPosition.whereHeldToday(qb.where('up.user_id IN (:...ids)', { ids: userIds }))
       .orderBy('up.is_primary', 'DESC')
       .addOrderBy('up.start_date', 'ASC')
       .getMany();
@@ -112,17 +106,12 @@ export class UserPositionService {
 
 
   async findAll(q: FindUserPositionsDto) {
-    const qb = this.dataSource.manager
-      .createQueryBuilder(UserPosition, 'up')
-      .innerJoinAndSelect('up.position', 'p')
-      .innerJoinAndSelect('p.org_unit', 'ou')
-      .leftJoin('up.user', 'u')
-      .addSelect(['u.id', 'u.full_name', 'u.display_name', 'u.email', 'u.is_active', 'u.deleted_at'])
-      .withDeleted();
+    const qb = UserPosition.withPositionAndOrgUnit(this.dataSource.manager.createQueryBuilder(UserPosition, 'up'));
+    UserPosition.withUserSummary(qb, ['id', 'full_name', 'display_name', 'email', 'is_active', 'deleted_at']);
     if (q.user_id) qb.andWhere('up.user_id = :uid', { uid: q.user_id });
     if (q.position_id) qb.andWhere('up.position_id = :pid', { pid: q.position_id });
     if (q.org_unit_id) qb.andWhere('p.org_unit_id = :ouid', { ouid: q.org_unit_id });
-    if (q.current_only !== false) qb.andWhere(HELD_TODAY_SQL);
+    if (q.current_only !== false) UserPosition.whereHeldToday(qb);
     if (q.search) {
       const s = `%${q.search}%`;
       qb.andWhere(

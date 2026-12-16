@@ -19,11 +19,27 @@ export class JwtUtilsService {
   private readonly publicKey: Buffer;
 
   constructor(private readonly configService: ConfigService) {
+    const envPriv = this.pemFromEnv('JWT_PRIVATE_KEY');
+    const envPub = this.pemFromEnv('JWT_PUBLIC_KEY');
+    if (envPriv && envPub) {
+      this.privateKey = envPriv;
+      this.publicKey = envPub;
+      return;
+    }
+    if (envPriv || envPub) {
+      throw new Error('Set both JWT_PRIVATE_KEY and JWT_PUBLIC_KEY in .env (or neither, to use the key files)');
+    }
     const privPath = this.keyPath('JWT_PRIVATE_KEY_PATH', DEFAULT_PRIVATE_KEY_PATH);
     const pubPath = this.keyPath('JWT_PUBLIC_KEY_PATH', DEFAULT_PUBLIC_KEY_PATH);
     this.ensureKeys(privPath, pubPath);
     this.privateKey = fs.readFileSync(privPath);
     this.publicKey = fs.readFileSync(pubPath);
+  }
+
+  /** PEM stored in .env on one line, with line breaks written as \n */
+  private pemFromEnv(name: string): Buffer | null {
+    const v = this.configService.get<string>(name);
+    return v ? Buffer.from(v.replace(/\\n/g, '\n'), 'utf8') : null;
   }
 
   sign(payload: Omit<JwtPayload, 'typ' | 'iat' | 'exp'>, type: TokenType): string {

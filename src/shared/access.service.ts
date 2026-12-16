@@ -3,18 +3,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { ROLE_MANAGER_PERMISSION } from '../common/constants/permission-catalog';
 import type { AuthUser } from '../common/interfaces/jwt-payload.interface';
-import { Role } from '../models/role.entity';
-import { UserRef } from '../models/user-ref.entity';
-
-export const EFFECTIVE_ROLE_SQL = `COALESCE(u.role_id, (
-  SELECT p.role_id FROM user_position up
-  JOIN position p ON p.id = up.position_id
-  WHERE up.user_id = u.id
-    AND up.start_date <= CURRENT_DATE
-    AND (up.end_date IS NULL OR up.end_date >= CURRENT_DATE)
-    AND p.is_active AND p.role_id IS NOT NULL
-  ORDER BY up.is_primary DESC, up.is_acting ASC, up.start_date DESC, up.id DESC
-  LIMIT 1))`;
+import { Role, roleHasPermissionSql } from '../models/role.entity';
+import { EFFECTIVE_ROLE_SQL, UserRef } from '../models/user-ref.entity';
 
 @Injectable()
 export class AccessService {
@@ -68,10 +58,7 @@ export class AccessService {
     const rows: { n: string }[] = await (manager ?? this.dataSource.manager).query(
       `SELECT count(*) AS n FROM user_ref u
        WHERE u.deleted_at IS NULL AND u.is_active AND NOT u.is_locked
-         AND EXISTS (
-           SELECT 1 FROM role_permission rp
-           JOIN permission pm ON pm.id = rp.permission_id
-           WHERE pm.key = $1 AND rp.role_id = ${EFFECTIVE_ROLE_SQL})`,
+         AND ${roleHasPermissionSql(EFFECTIVE_ROLE_SQL, '$1')}`,
       [ROLE_MANAGER_PERMISSION],
     );
     return Number(rows[0]?.n ?? 0);

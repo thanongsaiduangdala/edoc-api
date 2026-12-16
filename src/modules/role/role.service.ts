@@ -5,8 +5,8 @@ import { CreateRoleDto, UpdateRoleDto } from '../../dto/role.dto';
 import { Permission } from '../../models/permission.entity';
 import { Position } from '../../models/position.entity';
 import { Role } from '../../models/role.entity';
-import { UserRef } from '../../models/user-ref.entity';
-import { AccessService, EFFECTIVE_ROLE_SQL } from '../../shared/access.service';
+import { EFFECTIVE_ROLE_SQL, UserRef } from '../../models/user-ref.entity';
+import { AccessService } from '../../shared/access.service';
 
 export interface RoleView {
   id: number;
@@ -54,10 +54,10 @@ export class RoleService {
 
   async users(id: number) {
     await this.findOne(id);
-    return this.dataSource.manager
+    const qb = this.dataSource.manager
       .createQueryBuilder(UserRef, 'u')
-      .select(['u.id', 'u.full_name', 'u.display_name', 'u.email', 'u.is_active', 'u.is_locked', 'u.role_id'])
-      .where(`${EFFECTIVE_ROLE_SQL} = :id`, { id })
+      .select(['u.id', 'u.full_name', 'u.display_name', 'u.email', 'u.is_active', 'u.is_locked', 'u.role_id']);
+    return UserRef.whereEffectiveRole(qb, id)
       .orderBy('u.full_name', 'ASC')
       .getMany();
   }
