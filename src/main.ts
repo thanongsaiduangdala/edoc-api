@@ -32,7 +32,7 @@ async function bootstrap() {
     const doc = new DocumentBuilder()
       .setTitle('E-Doc API')
       .setDescription(
-        'E-Document Platform API — User management: users, org units, positions, roles & permissions, SSO and HRMS.\n\n' +
+        'E-Document Platform API — User management (users, org units, positions, roles & permissions, SSO, HRMS) and documents (create page, drafts, versions, submit).\n\n' +
           '**How to try it:** call `POST /auth/login`, copy `data.accessToken`, click **Authorize** and paste it.',
       )
       .setVersion(config.get<string>('APP_VERSION') ?? '0.0.1')

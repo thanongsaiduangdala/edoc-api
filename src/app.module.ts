@@ -10,6 +10,9 @@ import { PermissionsGuard } from './common/guards/roles.guard';
 import { AuthMiddleware } from './common/middleware/auth.middleware';
 import { LoggerMiddleware } from './common/middleware/logger.middleware';
 import { AuthModule } from './modules/auth/auth.module';
+import { DocumentTypeModule } from './modules/document-type/document-type.module';
+import { DocumentModule } from './modules/document/document.module';
+import { FolderModule } from './modules/folder/folder.module';
 import { HrmsModule } from './modules/hrms/hrms.module';
 import { OrgUnitModule } from './modules/org-unit/org-unit.module';
 import { PermissionModule } from './modules/permission/permission.module';
@@ -37,6 +40,9 @@ import { SharedModule } from './shared/shared.module';
     RoleModule,
     PermissionModule,
     HrmsModule,
+    DocumentTypeModule,
+    FolderModule,
+    DocumentModule,
   ],
   controllers: [AppController],
   providers: [

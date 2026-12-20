@@ -11,11 +11,15 @@ import {
 } from '../common/constants/permission-catalog';
 import { AuthSource, OrgUnitKind, PositionSource } from '../common/enums/user-management.enum';
 import { generateTempPassword, hashPassword } from '../common/utils/password.util';
+import { AmountMode } from '../common/enums/document-status.enum';
+import { Secrecy } from '../common/enums/secrecy.enum';
+import { DocumentType } from '../models/document-type.entity';
 import { OrgUnit } from '../models/org-unit.entity';
 import { Permission } from '../models/permission.entity';
 import { Position } from '../models/position.entity';
 import { Role } from '../models/role.entity';
 import { UserPosition } from '../models/user-position.entity';
+import { Template, type TemplateField } from '../models/template.entity';
 import { UserRef } from '../models/user-ref.entity';
 
 @Injectable()
@@ -32,6 +36,7 @@ export class SeedService implements OnApplicationBootstrap {
       await this.permissions(m);
       await this.roles(m);
       await this.firstAdmin(m);
+      await this.documentTypes(m);
       if (this.config.get<string>('SEED_DEMO') === 'true') await this.demo(m);
     });
   }
@@ -116,6 +121,88 @@ export class SeedService implements OnApplicationBootstrap {
         ? `Created the first admin: ${email} (password from ADMIN_PASSWORD)`
         : `Created the first admin: ${email} / ${password}  <- temporary password, change it after signing in`,
     );
+  }
+
+
+  /** The four forms (ແບບຟອມ) of the prototype, with its template text (TPL). Only into an empty table. */
+  private async documentTypes(m: EntityManager) {
+    if ((await m.count(DocumentType)) > 0) return;
+    const merge = (keys: string[]): TemplateField[] => keys.map((k) => ({ key: k, label: k, kind: 'merge' as const }));
+    const types: {
+      code: string;
+      name_lo: string;
+      name_en: string;
+      number_format: string | null;
+      secrecy: Secrecy;
+      amount_mode: AmountMode;
+      retention_years: number | null;
+      is_permanent?: boolean;
+      body: string;
+      fields: string[];
+    }[] = [
+      {
+        code: 'MEMO',
+        name_lo: 'ບັນທຶກຂໍ້ຄວາມ',
+        name_en: 'Memo',
+        number_format: null,
+        secrecy: Secrecy.INTERNAL,
+        amount_mode: AmountMode.NO,
+        retention_years: 5,
+        body: '',
+        fields: [],
+      },
+      {
+        code: 'PROP',
+        name_lo: 'ບົດສະເໜີ',
+        name_en: 'Proposal',
+        number_format: null,
+        secrecy: Secrecy.INTERNAL,
+        amount_mode: AmountMode.SOMETIMES,
+        retention_years: 7,
+        body: 'ບົດສະເໜີ\nຜູ້ສະເໜີ: {User_Name} ({Position}) · {Department}\nວັນທີ: {Current_Date}\n\n1. ເຫດຜົນ ແລະ ຄວາມຈຳເປັນ\n\n2. ງົບປະມານທີ່ຕ້ອງການ\n\n3. ຂໍ້ສະເໜີ\n',
+        fields: ['User_Name', 'Position', 'Department', 'Current_Date'],
+      },
+      {
+        code: 'ORD',
+        name_lo: 'ຄຳສັ່ງ',
+        name_en: 'Order',
+        number_format: 'APB/{unit}-DEC/{year}/{seq}',
+        secrecy: Secrecy.INTERNAL,
+        amount_mode: AmountMode.NO,
+        retention_years: null,
+        is_permanent: true,
+        body: 'ຄຳສັ່ງ\nອອກໂດຍ: {Position} · {Department}\nວັນທີ: {Current_Date}\n\nມາດຕາ 1:\nມາດຕາ 2:\nຄຳສັ່ງນີ້ມີຜົນບັງຄັບໃຊ້ນັບແຕ່ວັນລົງລາຍເຊັນ.',
+        fields: ['Position', 'Department', 'Current_Date'],
+      },
+      {
+        code: 'NOTI',
+        name_lo: 'ແຈ້ງການ',
+        name_en: 'Notice',
+        number_format: null,
+        secrecy: Secrecy.PUBLIC,
+        amount_mode: AmountMode.NO,
+        retention_years: 3,
+        body: 'ແຈ້ງການ\nຈາກ: {Department} · {User_Name}\nວັນທີ: {Current_Date}\n\nຂໍແຈ້ງໃຫ້ທຸກພະແນກຊາບວ່າ \n',
+        fields: ['Department', 'User_Name', 'Current_Date'],
+      },
+    ];
+    for (const t of types) {
+      const saved = await m.save(
+        m.create(DocumentType, {
+          code: t.code,
+          name_lo: t.name_lo,
+          name_en: t.name_en,
+          category: 'General',
+          number_format: t.number_format,
+          secrecy: t.secrecy,
+          amount_mode: t.amount_mode,
+          retention_years: t.retention_years,
+          is_permanent: t.is_permanent ?? false,
+        }),
+      );
+      await m.save(m.create(Template, { document_type_id: saved.id, version: 1, body: t.body, fields: merge(t.fields), is_active: true }));
+    }
+    this.logger.log('Created 4 document types with templates (MEMO, PROP, ORD, NOTI)');
   }
 
   private async demo(m: EntityManager) {
