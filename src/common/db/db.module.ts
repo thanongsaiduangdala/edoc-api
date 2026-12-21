@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ApprovalStep } from '../../models/approval-step.entity';
+import { DocumentEvent } from '../../models/document-event.entity';
+import { DocumentOpinion } from '../../models/document-opinion.entity';
 import { DocumentType } from '../../models/document-type.entity';
 import { DocumentVersion } from '../../models/document-version.entity';
 import { Document } from '../../models/document.entity';
@@ -28,6 +30,8 @@ export const ENTITIES = [
   Document,
   DocumentVersion,
   ApprovalStep,
+  DocumentEvent,
+  DocumentOpinion,
 ];
 
 const typeOrmFeature = TypeOrmModule.forFeature(ENTITIES);

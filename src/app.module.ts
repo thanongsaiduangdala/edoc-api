@@ -9,7 +9,9 @@ import { typeOrmOptions } from './common/db/db.service';
 import { PermissionsGuard } from './common/guards/roles.guard';
 import { AuthMiddleware } from './common/middleware/auth.middleware';
 import { LoggerMiddleware } from './common/middleware/logger.middleware';
+import { ApprovalModule } from './modules/approval/approval.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { DocumentTypeModule } from './modules/document-type/document-type.module';
 import { DocumentModule } from './modules/document/document.module';
 import { FolderModule } from './modules/folder/folder.module';
@@ -43,6 +45,8 @@ import { SharedModule } from './shared/shared.module';
     DocumentTypeModule,
     FolderModule,
     DocumentModule,
+    ApprovalModule,
+    DashboardModule,
   ],
   controllers: [AppController],
   providers: [

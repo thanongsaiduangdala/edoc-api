@@ -16,11 +16,12 @@ import { CODE_REQUIRED, Secrecy, SECRECY_LABELS, SECRECY_RANK } from '../../comm
 import { POSITION_LEVEL_LABELS } from '../../common/enums/user-management.enum';
 import type { AuthUser } from '../../common/interfaces/jwt-payload.interface';
 import { paginate } from '../../common/interfaces/pagination.interface';
-import { hashPassword } from '../../common/utils/password.util';
+import { hashPassword, verifyPassword } from '../../common/utils/password.util';
 import { CreateDocumentDto, RouteStepDto } from '../../dto/create-document.dto';
 import { SubmitDocumentDto } from '../../dto/submit-document.dto';
 import { FindDocumentsDto, PreviewDocumentDto, UpdateDocumentDto } from '../../dto/update-document.dto';
 import { ApprovalStep } from '../../models/approval-step.entity';
+import { DocumentEvent, DocumentEventKind } from '../../models/document-event.entity';
 import { DocumentType } from '../../models/document-type.entity';
 import { DocumentVersion } from '../../models/document-version.entity';
 import { Document } from '../../models/document.entity';
@@ -28,7 +29,8 @@ import { OrgUnit } from '../../models/org-unit.entity';
 import { Position } from '../../models/position.entity';
 import { Template } from '../../models/template.entity';
 import { HELD_TODAY_SQL, UserPosition } from '../../models/user-position.entity';
-import { UserRef } from '../../models/user-ref.entity';
+import { roleHasPermissionSql } from '../../models/role.entity';
+import { EFFECTIVE_ROLE_SQL, UserRef } from '../../models/user-ref.entity';
 import { DocumentTypeService } from '../document-type/document-type.service';
 import { FolderService } from '../folder/folder.service';
 import { DocumentNumberService } from './document-number.service';
@@ -37,7 +39,19 @@ import { DocumentNumberService } from './document-number.service';
 export const MERGE_FIELDS = ['{User_Name}', '{Position}', '{Department}', '{Current_Date}', '{Doc_No}', '{Title}', '{Doc_Type}'] as const;
 
 /** Seats that can sign a route: executive board (1), department (2), unit or section (3) */
-const APPROVER_LEVELS = [1, 2, 3];
+export const APPROVER_LEVELS = [1, 2, 3];
+
+/** Latest round of step s */
+export const LATEST_ROUND_SQL = '(SELECT MAX(x.round) FROM approval_step x WHERE x.document_id = s.document_id)';
+
+/** User :uid is part of document d: its author, in its route (once submitted), acted on it, or was asked for an opinion */
+export const INVOLVED_SQL = `(d.created_by = :uid
+  OR (d.status NOT IN ('draft','cancelled') AND (
+    EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.acted_by = :uid)
+    OR EXISTS (SELECT 1 FROM document_event ev WHERE ev.document_id = d.id AND ev.user_id = :uid AND ev.kind IN ('approve','step_back'))
+    OR EXISTS (SELECT 1 FROM document_opinion o WHERE o.document_id = d.id AND o.user_id = :uid)
+    OR EXISTS (SELECT 1 FROM approval_step s JOIN user_position up ON up.position_id = s.position_id
+               WHERE s.document_id = d.id AND s.round = ${LATEST_ROUND_SQL} AND up.user_id = :uid AND ${HELD_TODAY_SQL}))))`;
 
 export interface Author {
   position: Position | null;
@@ -210,21 +224,27 @@ export class DocumentService {
     );
   }
 
-  async findOne(id: number, actor: AuthUser) {
+  /**
+   * Another person's document with an access code comes without its text (locked = true) until the code is given.
+   * accessCode undefined = just look; any other value is checked.
+   */
+  async findOne(id: number, actor: AuthUser, accessCode?: string) {
     const m = this.dataSource.manager;
     const d = await Document.withDetails(m.createQueryBuilder(Document, 'd'))
       .addSelect('d.access_code_hash')
       .where('d.id = :id', { id })
       .getOne();
     if (!d) throw new NotFoundException(`Document ${id} not found`);
+    await this.assertCanView(m, d, actor);
+    const locked = d.created_by !== actor.id && !!d.access_code_hash && accessCode === undefined;
+    if (!locked) await this.assertAccessCode(d, actor, accessCode);
     const route = await this.routeView(m, d.id);
-    this.assertCanView(d, route, actor);
     const versions = await m.find(DocumentVersion, {
       where: { document_id: d.id },
       order: { version_no: 'DESC' },
       select: { id: true, version_no: true, version_label: true, change_note: true, edited_by: true, created_at: true },
     });
-    return { ...this.view(d, true), route, versions };
+    return { ...this.view(d, !locked), locked, route, versions };
   }
 
   async update(id: number, dto: UpdateDocumentDto, actor: AuthUser) {
@@ -312,6 +332,38 @@ export class DocumentService {
     });
   }
 
+  async assertAccessCode(d: Document, actor: AuthUser, code: string | undefined) {
+    if (d.created_by === actor.id || !d.access_code_hash) return;
+    if (!code || !(await verifyPassword(code, d.access_code_hash))) {
+      throw new ForbiddenException('ລະຫັດເປີດເອກະສານບໍ່ຖືກຕ້ອງ · wrong access code');
+    }
+  }
+
+  /** Add a line to the document's history */
+  async log(
+    m: EntityManager,
+    doc: Document,
+    actor: AuthUser,
+    kind: DocumentEventKind,
+    more: { text?: string | null; target?: string | null; step_id?: number | null; position_title?: string | null } = {},
+  ) {
+    const v = doc.current_version_id ? await m.findOne(DocumentVersion, { where: { id: doc.current_version_id } }) : null;
+    const title = more.position_title ?? (await this.seatsOf(m, actor.id))[0]?.position?.title ?? null;
+    await m.save(
+      m.create(DocumentEvent, {
+        document_id: doc.id,
+        kind,
+        version_label: v?.version_label ?? null,
+        user_id: actor.id,
+        user_name: actor.full_name,
+        position_title: title,
+        text: more.text ?? null,
+        target: more.target ?? null,
+        step_id: more.step_id ?? null,
+      }),
+    );
+  }
+
   // ---------------------------------------------------------------- submit & route
 
   private async submitIn(m: EntityManager, id: number, actor: AuthUser, note?: string) {
@@ -340,6 +392,7 @@ export class DocumentService {
     if (!type.requires_approval) {
       doc.status = DocumentStatus.REGISTERED;
       await m.save(doc);
+      await this.log(m, doc, actor, DocumentEventKind.SUBMIT, { text: note });
       return;
     }
 
@@ -347,11 +400,11 @@ export class DocumentService {
     const steps = await m.find(ApprovalStep, { where: { document_id: doc.id, round }, order: { step_order: 'ASC', id: 'ASC' } });
     if (!steps.length) throw new BadRequestException('ເລືອກຜູ້ອະນຸມັດຢ່າງໜ້ອຍ 1 ຄົນ · add at least one approver to the route');
 
-    const holders = await this.holdersOf(m, [...new Set(steps.map((s) => s.position_id))]);
+    const holders = await this.approversOf(m, [...new Set(steps.map((s) => s.position_id))]);
     const vacant = steps.filter((s) => !(holders.get(s.position_id) ?? []).length);
     if (vacant.length) {
       const seats = await m.find(Position, { where: { id: In(vacant.map((s) => s.position_id)) } });
-      throw new ConflictException(`ຕຳແໜ່ງນີ້ບໍ່ມີຜູ້ຮັບຜິດຊອບ · nobody holds: ${seats.map((p) => p.code).join(', ')}`);
+      throw new ConflictException(`ຕຳແໜ່ງນີ້ບໍ່ມີຜູ້ມີສິດອະນຸມັດ · nobody who can approve holds: ${seats.map((p) => p.code).join(', ')}`);
     }
 
     const first = steps[0].step_order;
@@ -365,6 +418,7 @@ export class DocumentService {
     await m.save(steps);
     doc.status = DocumentStatus.IN_APPROVAL;
     await m.save(doc);
+    await this.log(m, doc, actor, DocumentEventKind.SUBMIT, { text: note });
   }
 
   /** Replace the planned (waiting) steps of a round with the route the creator picked */
@@ -431,6 +485,10 @@ export class DocumentService {
       .addOrderBy('s.id', 'ASC')
       .getMany();
     const holders = await this.holdersOf(m, [...new Set(steps.map((s) => s.position_id))]);
+    const actorIds = [...new Set(steps.map((s) => s.acted_by).filter((x): x is number => !!x))];
+    const actors = new Map(
+      (actorIds.length ? await m.find(UserRef, { where: { id: In(actorIds) }, withDeleted: true }) : []).map((u) => [u.id, u.display_name || u.full_name]),
+    );
     const groups = new Map<number, ApprovalStep[]>();
     steps.forEach((s) => groups.set(s.step_order, [...(groups.get(s.step_order) ?? []), s]));
     return [...groups.entries()].map(([order, list]) => ({
@@ -446,6 +504,9 @@ export class DocumentService {
         org_unit: this.unitView(s.position!.org_unit!),
         status: s.status,
         due_at: s.due_at,
+        acted_by: s.acted_by ? (actors.get(s.acted_by) ?? null) : null,
+        acted_at: s.acted_at,
+        comment: s.comment,
         holders: holders.get(s.position_id) ?? [],
       })),
     }));
@@ -488,7 +549,7 @@ export class DocumentService {
       .getMany();
   }
 
-  private async approverCandidates(m: EntityManager) {
+  async approverCandidates(m: EntityManager) {
     const seats = await m
       .createQueryBuilder(Position, 'p')
       .innerJoinAndSelect('p.org_unit', 'ou')
@@ -496,7 +557,7 @@ export class DocumentService {
       .orderBy('p.level', 'ASC')
       .addOrderBy('p.code', 'ASC')
       .getMany();
-    const holders = await this.holdersOf(
+    const holders = await this.approversOf(
       m,
       seats.map((p) => p.id),
     );
@@ -531,6 +592,22 @@ export class DocumentService {
     return map;
   }
 
+  /** Active people whose role has a permission (and, when given, enough clearance) */
+  async peopleWith(m: EntityManager, permission: string, clearance = 0) {
+    const rows: { id: number }[] = await m.query(
+      `SELECT u.id FROM user_ref u JOIN role r ON r.id = ${EFFECTIVE_ROLE_SQL}
+       WHERE u.deleted_at IS NULL AND u.is_active AND r.clearance >= $2 AND ${roleHasPermissionSql('r.id', '$1')}`,
+      [permission, clearance],
+    );
+    return new Set(rows.map((r) => Number(r.id)));
+  }
+
+  /** Holders of these seats who may approve: a seat held only by people without docs:approve would block the route */
+  async approversOf(m: EntityManager, positionIds: number[]) {
+    const [holders, able] = await Promise.all([this.holdersOf(m, positionIds), this.peopleWith(m, 'docs:approve')]);
+    return new Map([...holders].map(([id, list]) => [id, list.filter((h) => able.has(h.user_id))]));
+  }
+
   private async activeType(m: EntityManager, id: number) {
     const type = await m.findOne(DocumentType, { where: { id } });
     if (!type || !type.is_active) throw new NotFoundException(`Document type ${id} not found`);
@@ -561,12 +638,11 @@ export class DocumentService {
     return doc;
   }
 
-  private assertCanView(d: Document, route: Awaited<ReturnType<DocumentService['routeView']>>, actor: AuthUser) {
+  private async assertCanView(m: EntityManager, d: Document, actor: AuthUser) {
     if (d.created_by === actor.id) return;
     if (actor.permissions.includes('system:read')) return;
-    const notDraft = d.status !== DocumentStatus.DRAFT && d.status !== DocumentStatus.CANCELLED;
-    const inRoute = notDraft && route.some((s) => s.seats.some((x) => x.holders.some((h) => h.user_id === actor.id)));
-    if (inRoute) return; // approvers in the route may open it whatever its class
+    // people in the route, or asked for an opinion, may open it whatever its class
+    if (await m.createQueryBuilder(Document, 'd').where('d.id = :id', { id: d.id }).andWhere(INVOLVED_SQL, { uid: actor.id }).getExists()) return;
     throw new NotFoundException(`Document ${d.id} not found`);
   }
 
@@ -660,6 +736,6 @@ export function sanitizeHtml(html: string) {
   return html
     .replace(/<\s*(script|style|iframe|object|embed|noscript|template)\b[\s\S]*?<\/\s*\1\s*>/gi, '')
     .replace(/<\s*\/?\s*(script|style|iframe|object|embed|noscript|template|link|meta|base|form|input|button|textarea|select)\b[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/([\s/"'])on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '$1')
     .replace(/(href|src)\s*=\s*("|')\s*(javascript|vbscript|data(?!:image\/)):[^"']*\2/gi, '$1="#"');
 }
