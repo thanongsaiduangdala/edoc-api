@@ -8,19 +8,30 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  ObjectLiteral,
   SelectQueryBuilder,
   UpdateDateColumn,
 } from 'typeorm';
 import { DocumentDirection, DocumentStatus } from '../common/enums/document-status.enum';
 import { Secrecy } from '../common/enums/secrecy.enum';
-import type { ApprovalStep } from './approval-step.entity';
+import { LATEST_ROUND_SQL, MY_SEAT_SQL, type ApprovalStep } from './approval-step.entity';
 import type { DocumentType } from './document-type.entity';
 import type { DocumentVersion } from './document-version.entity';
 import type { Folder } from './folder.entity';
 import type { OrgUnit } from './org-unit.entity';
 import type { Position } from './position.entity';
 import type { Template } from './template.entity';
+import { HELD_TODAY_SQL } from './user-position.entity';
 import type { UserRef } from './user-ref.entity';
+
+/** User :uid is part of document d: its author, in its route (once submitted), acted on it, or was asked for an opinion */
+export const INVOLVED_SQL = `(d.created_by = :uid
+  OR (d.status NOT IN ('draft','cancelled') AND (
+    EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.acted_by = :uid)
+    OR EXISTS (SELECT 1 FROM document_event ev WHERE ev.document_id = d.id AND ev.user_id = :uid AND ev.kind IN ('approve','step_back'))
+    OR EXISTS (SELECT 1 FROM document_opinion o WHERE o.document_id = d.id AND o.user_id = :uid)
+    OR EXISTS (SELECT 1 FROM approval_step s JOIN user_position up ON up.position_id = s.position_id
+               WHERE s.document_id = d.id AND s.round = ${LATEST_ROUND_SQL} AND up.user_id = :uid AND ${HELD_TODAY_SQL}))))`;
 
 /** Never hard-deleted: cancelling sets status = cancelled */
 @Entity('document')
@@ -189,5 +200,35 @@ export class Document {
       .leftJoin('d.creator', 'u')
       .addSelect(['u.id', 'u.full_name', 'u.display_name', 'u.email'])
       .withDeleted();
+  }
+
+  /** Lighter joins for list tables: type and unit names, and the author's name. Expects document aliased as "d" */
+  static withListSummary(qb: SelectQueryBuilder<Document>) {
+    return qb.innerJoin('d.document_type', 'dt').innerJoin('d.org_unit', 'ou').leftJoin('d.creator', 'u').withDeleted();
+  }
+
+  /** Has a step in this status sitting on a seat that user `userId` holds today */
+  static whereStepAtMySeat(qb: SelectQueryBuilder<Document>, stepStatus: string, userId: number) {
+    return qb.andWhere(
+      `EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.status = :stepStatus AND ${MY_SEAT_SQL})`,
+      { stepStatus, uid: userId },
+    );
+  }
+
+  /** User `userId` acted on one of its steps */
+  static whereActedBy(qb: SelectQueryBuilder<Document>, userId: number) {
+    return qb.andWhere('EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.acted_by = :uid)', { uid: userId });
+  }
+
+  /** User `userId` was asked for an opinion and has not answered yet */
+  static whereOpinionPending(qb: SelectQueryBuilder<Document>, userId: number) {
+    return qb.andWhere('EXISTS (SELECT 1 FROM document_opinion o WHERE o.document_id = d.id AND o.user_id = :uid AND o.answered_at IS NULL)', {
+      uid: userId,
+    });
+  }
+
+  /** User `userId` is part of the document (see INVOLVED_SQL). Works on any query where document is aliased as "d" */
+  static whereInvolved<T extends ObjectLiteral>(qb: SelectQueryBuilder<T>, userId: number) {
+    return qb.andWhere(INVOLVED_SQL, { uid: userId });
   }
 }

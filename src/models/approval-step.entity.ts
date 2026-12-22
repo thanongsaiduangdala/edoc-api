@@ -1,7 +1,25 @@
-import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+import {
+  Check,
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  PrimaryGeneratedColumn,
+  SelectQueryBuilder,
+  UpdateDateColumn,
+} from 'typeorm';
 import { StepMode, StepStatus } from '../common/enums/document-status.enum';
 import type { Document } from './document.entity';
 import type { Position } from './position.entity';
+import { HELD_TODAY_SQL } from './user-position.entity';
+
+/** Latest round of step s */
+export const LATEST_ROUND_SQL = '(SELECT MAX(x.round) FROM approval_step x WHERE x.document_id = s.document_id)';
+
+/** Step s belongs to a seat that user :uid holds today */
+export const MY_SEAT_SQL = `s.position_id IN (SELECT up.position_id FROM user_position up WHERE up.user_id = :uid AND ${HELD_TODAY_SQL})`;
 
 /**
  * The route of a document. In the prototype the creator picks the approvers in step 1
@@ -91,4 +109,26 @@ export class ApprovalStep {
 
   @UpdateDateColumn({ type: 'timestamptz' })
   updated_at: Date;
+
+  // ---------- Links (joins). Expect approval_step to be aliased as "s". ----------
+
+  /** approval_step → position (as "p") */
+  static withPosition(qb: SelectQueryBuilder<ApprovalStep>) {
+    return qb.innerJoinAndSelect('s.position', 'p');
+  }
+
+  /** approval_step → position (as "p") → org_unit (as "ou") */
+  static withPositionAndOrgUnit(qb: SelectQueryBuilder<ApprovalStep>) {
+    return qb.innerJoinAndSelect('s.position', 'p').innerJoinAndSelect('p.org_unit', 'ou');
+  }
+
+  /** Only the latest round of each document */
+  static whereLatestRound(qb: SelectQueryBuilder<ApprovalStep>) {
+    return qb.andWhere(`s.round = ${LATEST_ROUND_SQL}`);
+  }
+
+  /** Only steps sitting on a seat that user `userId` holds today */
+  static whereMySeat(qb: SelectQueryBuilder<ApprovalStep>, userId: number) {
+    return qb.andWhere(MY_SEAT_SQL, { uid: userId });
+  }
 }

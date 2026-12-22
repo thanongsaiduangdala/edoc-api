@@ -79,4 +79,28 @@ export class UserPosition {
   static whereHeldToday(qb: SelectQueryBuilder<UserPosition>) {
     return qb.andWhere(HELD_TODAY_SQL);
   }
+
+  /** Active seats user `userId` holds today (with position and org unit), primary first */
+  static whereMyActiveSeats(qb: SelectQueryBuilder<UserPosition>, userId: number) {
+    return UserPosition.whereHeldToday(UserPosition.withPositionAndOrgUnit(qb).where('up.user_id = :uid', { uid: userId }))
+      .andWhere('p.is_active = true')
+      .orderBy('up.is_primary', 'DESC')
+      .addOrderBy('up.is_acting', 'ASC')
+      .addOrderBy('up.start_date', 'DESC');
+  }
+
+  /** Seats held today by these users; the primary seat comes last so it wins when put in a map */
+  static wherePrimarySeatsOf(qb: SelectQueryBuilder<UserPosition>, userIds: number[]) {
+    return UserPosition.whereHeldToday(UserPosition.withPositionAndOrgUnit(qb).where('up.user_id IN (:...ids)', { ids: userIds })).orderBy(
+      'up.is_primary',
+      'ASC',
+    );
+  }
+
+  /** Active people holding these seats today (user summary only), acting holders last */
+  static whereHoldersOf(qb: SelectQueryBuilder<UserPosition>, positionIds: number[]) {
+    return UserPosition.whereHeldToday(UserPosition.withUserSummary(qb).where('up.position_id IN (:...ids)', { ids: positionIds }))
+      .andWhere('u.deleted_at IS NULL AND u.is_active = true')
+      .orderBy('up.is_acting', 'ASC');
+  }
 }

@@ -9,6 +9,7 @@ import { typeOrmOptions } from './common/db/db.service';
 import { PermissionsGuard } from './common/guards/roles.guard';
 import { AuthMiddleware } from './common/middleware/auth.middleware';
 import { LoggerMiddleware } from './common/middleware/logger.middleware';
+import { ApprovalRuleModule } from './modules/approval-rule/approval-rule.module';
 import { ApprovalModule } from './modules/approval/approval.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
@@ -19,6 +20,7 @@ import { HrmsModule } from './modules/hrms/hrms.module';
 import { OrgUnitModule } from './modules/org-unit/org-unit.module';
 import { PermissionModule } from './modules/permission/permission.module';
 import { PositionModule } from './modules/position/position.module';
+import { TemplateModule } from './modules/template/template.module';
 import { RoleModule } from './modules/role/role.module';
 import { UserPositionModule } from './modules/user-position/user-position.module';
 import { UserRefModule } from './modules/user-ref/user-ref.module';
@@ -43,6 +45,8 @@ import { SharedModule } from './shared/shared.module';
     PermissionModule,
     HrmsModule,
     DocumentTypeModule,
+    ApprovalRuleModule,
+    TemplateModule,
     FolderModule,
     DocumentModule,
     ApprovalModule,

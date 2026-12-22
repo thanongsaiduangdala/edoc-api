@@ -1,4 +1,4 @@
-import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
+import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, SelectQueryBuilder } from 'typeorm';
 import type { Document } from './document.entity';
 
 export enum DocumentEventKind {
@@ -64,4 +64,20 @@ export class DocumentEvent {
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;
+
+  // ---------- Links (joins). Expect document_event to be aliased as "e". ----------
+
+  /** document_event → document (as "d"): flat rows for the activity feed, read with getRawMany */
+  static withDocumentSummary(qb: SelectQueryBuilder<DocumentEvent>) {
+    return qb
+      .select('e.id', 'id')
+      .addSelect('e.kind', 'kind')
+      .addSelect('e.user_name', 'user_name')
+      .addSelect('e.target', 'target')
+      .addSelect('e.created_at', 'created_at')
+      .addSelect('d.id', 'document_id')
+      .addSelect('d.title', 'title')
+      .addSelect('d.doc_number', 'doc_number')
+      .innerJoin('e.document', 'd');
+  }
 }

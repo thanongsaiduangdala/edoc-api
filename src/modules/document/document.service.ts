@@ -28,10 +28,10 @@ import { Document } from '../../models/document.entity';
 import { OrgUnit } from '../../models/org-unit.entity';
 import { Position } from '../../models/position.entity';
 import { Template } from '../../models/template.entity';
-import { HELD_TODAY_SQL, UserPosition } from '../../models/user-position.entity';
-import { roleHasPermissionSql } from '../../models/role.entity';
-import { EFFECTIVE_ROLE_SQL, UserRef } from '../../models/user-ref.entity';
-import { DocumentTypeService } from '../document-type/document-type.service';
+import { ApprovalRuleService } from '../approval-rule/approval-rule.service';
+import { UserPosition } from '../../models/user-position.entity';
+import { UserRef } from '../../models/user-ref.entity';
+import { canUseForm, DocumentTypeService } from '../document-type/document-type.service';
 import { FolderService } from '../folder/folder.service';
 import { DocumentNumberService } from './document-number.service';
 
@@ -40,18 +40,6 @@ export const MERGE_FIELDS = ['{User_Name}', '{Position}', '{Department}', '{Curr
 
 /** Seats that can sign a route: executive board (1), department (2), unit or section (3) */
 export const APPROVER_LEVELS = [1, 2, 3];
-
-/** Latest round of step s */
-export const LATEST_ROUND_SQL = '(SELECT MAX(x.round) FROM approval_step x WHERE x.document_id = s.document_id)';
-
-/** User :uid is part of document d: its author, in its route (once submitted), acted on it, or was asked for an opinion */
-export const INVOLVED_SQL = `(d.created_by = :uid
-  OR (d.status NOT IN ('draft','cancelled') AND (
-    EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.acted_by = :uid)
-    OR EXISTS (SELECT 1 FROM document_event ev WHERE ev.document_id = d.id AND ev.user_id = :uid AND ev.kind IN ('approve','step_back'))
-    OR EXISTS (SELECT 1 FROM document_opinion o WHERE o.document_id = d.id AND o.user_id = :uid)
-    OR EXISTS (SELECT 1 FROM approval_step s JOIN user_position up ON up.position_id = s.position_id
-               WHERE s.document_id = d.id AND s.round = ${LATEST_ROUND_SQL} AND up.user_id = :uid AND ${HELD_TODAY_SQL}))))`;
 
 export interface Author {
   position: Position | null;
@@ -72,6 +60,7 @@ export class DocumentService {
     private readonly types: DocumentTypeService,
     private readonly folders: FolderService,
     private readonly numbers: DocumentNumberService,
+    private readonly rules: ApprovalRuleService,
   ) {}
 
   // ---------------------------------------------------------------- create page
@@ -79,14 +68,15 @@ export class DocumentService {
   /** Everything the create page (prototype step 1) needs, in one call */
   async createOptions(actor: AuthUser) {
     const m = this.dataSource.manager;
-    const [user, seats, units, types, folders, candidates] = await Promise.all([
+    const [user, seats, units, folders, candidates] = await Promise.all([
       m.findOne(UserRef, { where: { id: actor.id } }),
       this.seatsOf(m, actor.id),
       m.find(OrgUnit, { where: { is_active: true }, order: { code: 'ASC' } }),
-      this.types.findActive(),
       this.folders.visibleTo(actor),
       this.approverCandidates(m),
     ]);
+    // forms the person may use (ໃຜໃຊ້ແບບຟອມນີ້ໄດ້)
+    const types = await this.types.findActive({ userId: actor.id, unitIds: seats.map((s) => s.position!.org_unit_id) });
     const primary = seats[0] ?? null;
     return {
       author: {
@@ -130,9 +120,14 @@ export class DocumentService {
     const m = this.dataSource.manager;
     const type = await this.activeType(m, q.document_type_id);
     const author = await this.resolveAuthor(m, actor, q.position_id, q.org_unit_id);
+    this.assertFormAllowed(type, author, actor);
     const tpl = await m.findOne(Template, { where: { document_type_id: type.id, is_active: true } });
     const values = this.mergeValues(actor, author, type, null, q.title ?? '');
+    const suggested = await this.suggestRoute(m, type.id, author, actor);
     return {
+      suggested_route: suggested.route,
+      route_skipped: suggested.skipped,
+      has_default_chain: suggested.has_chain,
       doc_number_preview: await this.numbers.peek(type, author.unit),
       doc_number_note: 'ຍັງບໍ່ອອກເລກ · ອອກເມື່ອສົ່ງອະນຸມັດ (not issued until submit)',
       merge_values: values,
@@ -146,6 +141,7 @@ export class DocumentService {
     const id = await this.dataSource.transaction(async (m) => {
       const type = await this.activeType(m, dto.document_type_id);
       const author = await this.resolveAuthor(m, actor, dto.position_id, dto.org_unit_id);
+      this.assertFormAllowed(type, author, actor);
       const secrecy = dto.secrecy ?? type.secrecy;
       this.assertClearance(actor, secrecy);
       if (CODE_REQUIRED.includes(secrecy) && !dto.access_code) {
@@ -286,8 +282,17 @@ export class DocumentService {
       if (dto.content !== undefined) {
         const content = sanitizeHtml(dto.content);
         const cur = doc.current_version_id ? await m.findOne(DocumentVersion, { where: { id: doc.current_version_id } }) : null;
-        if (!cur || cur.content !== content) {
-          // Every saved change is a new version (ບັນທຶກເປັນເວີຊັນ); old versions stay frozen
+        // A version that was submitted is frozen (approvers saw it). Before that, saving overwrites it, so a draft is one version, not one per save
+        const frozen = !!cur && (await m.existsBy(DocumentEvent, { document_id: doc.id, kind: DocumentEventKind.SUBMIT, version_label: cur.version_label }));
+        if (cur && !frozen) {
+          if (cur.content !== content || dto.change_note) {
+            cur.content = content;
+            cur.edited_by = actor.id;
+            if (dto.change_note) cur.change_note = dto.change_note;
+            await m.save(cur);
+          }
+        } else if (!cur || cur.content !== content) {
+          // After a submit (e.g. returned for fixes) the next change starts a new version (ບັນທຶກເປັນເວີຊັນ); old versions stay frozen
           const last = await m
             .createQueryBuilder(DocumentVersion, 'v')
             .select('MAX(v.version_no)', 'n')
@@ -476,10 +481,7 @@ export class DocumentService {
       .where('s.document_id = :id', { id: documentId })
       .getRawOne<{ r: number | null }>();
     if (!roundRow?.r) return [];
-    const steps = await m
-      .createQueryBuilder(ApprovalStep, 's')
-      .innerJoinAndSelect('s.position', 'p')
-      .innerJoinAndSelect('p.org_unit', 'ou')
+    const steps = await ApprovalStep.withPositionAndOrgUnit(m.createQueryBuilder(ApprovalStep, 's'))
       .where('s.document_id = :id AND s.round = :r', { id: documentId, r: roundRow.r })
       .orderBy('s.step_order', 'ASC')
       .addOrderBy('s.id', 'ASC')
@@ -514,6 +516,47 @@ export class DocumentService {
 
   // ---------------------------------------------------------------- rules
 
+  private assertFormAllowed(type: DocumentType, author: Author, actor: AuthUser) {
+    if (!canUseForm(type.submitter_rule, actor.id, [author.unit.id])) {
+      throw new ForbiddenException('ທ່ານບໍ່ມີສິດໃຊ້ແບບຟອມນີ້ · you may not use this form');
+    }
+  }
+
+  /**
+   * The default chain of a form for this author (prototype fmChainFor): the head of the author's own unit,
+   * or the named seats. Skips seats that are inactive, vacant, held only by the author or by people who cannot approve, and repeats.
+   */
+  private async suggestRoute(m: EntityManager, typeId: number, author: Author, actor: AuthUser) {
+    const chain = await this.rules.chainOf(typeId, m);
+    if (!chain.length) return { route: [] as number[][], skipped: [] as string[], has_chain: false };
+    const named = [...new Set(chain.flatMap((c) => c.position_ids ?? []))];
+    const seats = await Position.whereApproverLevels(Position.withOrgUnit(m.createQueryBuilder(Position, 'p')), APPROVER_LEVELS)
+      .andWhere('(p.org_unit_id = :u OR p.id IN (:...named))', { u: author.unit.id, named: named.length ? named : [0] })
+      .orderBy('p.code', 'ASC')
+      .getMany();
+    const byId = new Map(seats.map((p) => [p.id, p]));
+    const holders = await this.approversOf(m, [...byId.keys()]);
+    const used = new Set<number>();
+    const route: number[][] = [];
+    const skipped: string[] = [];
+    for (const c of chain) {
+      const label = c.own_level != null ? `ຫົວໜ້າລະດັບ ${c.own_level} ຂອງ ${author.unit.name_lo}` : (c.position_ids ?? []).map((id) => byId.get(id)?.title ?? `#${id}`).join(' / ');
+      const wanted =
+        c.own_level != null
+          ? seats.filter((p) => p.org_unit_id === author.unit.id && p.level === c.own_level).slice(0, 1).map((p) => p.id)
+          : (c.position_ids ?? []).filter((id) => byId.has(id));
+      const ok = wanted.filter((id) => !used.has(id) && (holders.get(id) ?? []).some((h) => h.user_id !== actor.id));
+      if (!ok.length) {
+        // seats already on the route are not a problem; a vacant one or the author's own seat is
+        if (!wanted.every((id) => used.has(id)) || !wanted.length) skipped.push(`${label} (ວ່າງ ຫຼື ເປັນທ່ານເອງ)`);
+        continue;
+      }
+      ok.forEach((id) => used.add(id));
+      route.push(ok);
+    }
+    return { route, skipped, has_chain: true };
+  }
+
   private async resolveAuthor(m: EntityManager, actor: AuthUser, positionId?: number, orgUnitId?: number): Promise<Author> {
     const seats = await this.seatsOf(m, actor.id);
     let position: Position | null = null;
@@ -539,21 +582,11 @@ export class DocumentService {
 
   /** Seats held today, primary first */
   private seatsOf(m: EntityManager, userId: number) {
-    return UserPosition.whereHeldToday(
-      UserPosition.withPositionAndOrgUnit(m.createQueryBuilder(UserPosition, 'up')).where('up.user_id = :uid', { uid: userId }),
-    )
-      .andWhere('p.is_active = true')
-      .orderBy('up.is_primary', 'DESC')
-      .addOrderBy('up.is_acting', 'ASC')
-      .addOrderBy('up.start_date', 'DESC')
-      .getMany();
+    return UserPosition.whereMyActiveSeats(m.createQueryBuilder(UserPosition, 'up'), userId).getMany();
   }
 
   async approverCandidates(m: EntityManager) {
-    const seats = await m
-      .createQueryBuilder(Position, 'p')
-      .innerJoinAndSelect('p.org_unit', 'ou')
-      .where('p.is_active = true AND p.level IN (:...lv)', { lv: APPROVER_LEVELS })
+    const seats = await Position.whereApproverLevels(Position.withOrgUnit(m.createQueryBuilder(Position, 'p')), APPROVER_LEVELS)
       .orderBy('p.level', 'ASC')
       .addOrderBy('p.code', 'ASC')
       .getMany();
@@ -577,12 +610,7 @@ export class DocumentService {
   private async holdersOf(m: EntityManager, positionIds: number[]) {
     const map = new Map<number, HolderSummary[]>();
     if (!positionIds.length) return map;
-    const rows = await UserPosition.withUserSummary(m.createQueryBuilder(UserPosition, 'up'))
-      .where('up.position_id IN (:...ids)', { ids: positionIds })
-      .andWhere(HELD_TODAY_SQL)
-      .andWhere('u.deleted_at IS NULL AND u.is_active = true')
-      .orderBy('up.is_acting', 'ASC')
-      .getMany();
+    const rows = await UserPosition.whereHoldersOf(m.createQueryBuilder(UserPosition, 'up'), positionIds).getMany();
     for (const r of rows) {
       map.set(r.position_id, [
         ...(map.get(r.position_id) ?? []),
@@ -594,12 +622,8 @@ export class DocumentService {
 
   /** Active people whose role has a permission (and, when given, enough clearance) */
   async peopleWith(m: EntityManager, permission: string, clearance = 0) {
-    const rows: { id: number }[] = await m.query(
-      `SELECT u.id FROM user_ref u JOIN role r ON r.id = ${EFFECTIVE_ROLE_SQL}
-       WHERE u.deleted_at IS NULL AND u.is_active AND r.clearance >= $2 AND ${roleHasPermissionSql('r.id', '$1')}`,
-      [permission, clearance],
-    );
-    return new Set(rows.map((r) => Number(r.id)));
+    const rows = await UserRef.whereHasPermission(m.createQueryBuilder(UserRef, 'u').select('u.id'), permission, clearance).getMany();
+    return new Set(rows.map((r) => r.id));
   }
 
   /** Holders of these seats who may approve: a seat held only by people without docs:approve would block the route */
@@ -642,7 +666,7 @@ export class DocumentService {
     if (d.created_by === actor.id) return;
     if (actor.permissions.includes('system:read')) return;
     // people in the route, or asked for an opinion, may open it whatever its class
-    if (await m.createQueryBuilder(Document, 'd').where('d.id = :id', { id: d.id }).andWhere(INVOLVED_SQL, { uid: actor.id }).getExists()) return;
+    if (await Document.whereInvolved(m.createQueryBuilder(Document, 'd').where('d.id = :id', { id: d.id }), actor.id).getExists()) return;
     throw new NotFoundException(`Document ${d.id} not found`);
   }
 

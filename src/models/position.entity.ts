@@ -83,4 +83,14 @@ export class Position {
       `${vacant ? 'NOT ' : ''}EXISTS (SELECT 1 FROM user_position up WHERE up.position_id = p.id AND ${HELD_TODAY_SQL})`,
     );
   }
+
+  /** position → org_unit (as "ou") only */
+  static withOrgUnit(qb: SelectQueryBuilder<Position>) {
+    return qb.innerJoinAndSelect('p.org_unit', 'ou');
+  }
+
+  /** Active seats of these levels (the ones that can sign a route) */
+  static whereApproverLevels(qb: SelectQueryBuilder<Position>, levels: number[]) {
+    return qb.andWhere('p.is_active = true AND p.level IN (:...lv)', { lv: levels });
+  }
 }

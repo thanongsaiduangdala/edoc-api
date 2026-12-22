@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ApprovalRuleStep } from '../../models/approval-rule-step.entity';
+import { ApprovalRule } from '../../models/approval-rule.entity';
 import { ApprovalStep } from '../../models/approval-step.entity';
 import { DocumentEvent } from '../../models/document-event.entity';
 import { DocumentOpinion } from '../../models/document-opinion.entity';
@@ -25,6 +27,8 @@ export const ENTITIES = [
   Permission,
   DocumentType,
   Template,
+  ApprovalRule,
+  ApprovalRuleStep,
   Folder,
   NumberSequence,
   Document,

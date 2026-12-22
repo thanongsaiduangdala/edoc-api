@@ -13,7 +13,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { AuthSource } from '../common/enums/user-management.enum';
-import type { Role } from './role.entity';
+import { roleHasPermissionSql, type Role } from './role.entity';
 import { HELD_TODAY_SQL, type UserPosition } from './user-position.entity';
 
 export const EFFECTIVE_ROLE_SQL = `COALESCE(u.role_id, (
@@ -143,5 +143,25 @@ export class UserRef {
           ),
       ),
     );
+  }
+
+  /** Selects only `id` and the effective role (as "role_id"); read with getRawMany */
+  static selectEffectiveRole(qb: SelectQueryBuilder<UserRef>) {
+    return qb.select('u.id', 'id').addSelect(EFFECTIVE_ROLE_SQL, 'role_id');
+  }
+
+  /** Active people whose effective role holds permission `key` (and, when given, enough clearance) */
+  static whereHasPermission(qb: SelectQueryBuilder<UserRef>, key: string, clearance = 0) {
+    return qb
+      .innerJoin('role', 'r', `r.id = ${EFFECTIVE_ROLE_SQL}`)
+      .andWhere('u.is_active = true AND r.clearance >= :clearance', { clearance })
+      .andWhere(roleHasPermissionSql('r.id', ':permKey'), { permKey: key });
+  }
+
+  /** Active, unlocked people whose effective role holds permission `key` */
+  static whereActiveUnlockedWithPermission(qb: SelectQueryBuilder<UserRef>, key: string) {
+    return qb
+      .andWhere('u.is_active = true AND u.is_locked = false')
+      .andWhere(roleHasPermissionSql(EFFECTIVE_ROLE_SQL, ':permKey'), { permKey: key });
   }
 }

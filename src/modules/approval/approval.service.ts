@@ -11,16 +11,13 @@ import { DocumentEvent, DocumentEventKind } from '../../models/document-event.en
 import { DocumentOpinion } from '../../models/document-opinion.entity';
 import { DocumentType } from '../../models/document-type.entity';
 import { DocumentVersion } from '../../models/document-version.entity';
-import { Document } from '../../models/document.entity';
+import { Document, INVOLVED_SQL } from '../../models/document.entity';
 import { Position } from '../../models/position.entity';
-import { HELD_TODAY_SQL, UserPosition } from '../../models/user-position.entity';
+import { UserPosition } from '../../models/user-position.entity';
 import { UserRef } from '../../models/user-ref.entity';
-import { APPROVER_LEVELS, DocumentService, INVOLVED_SQL, LATEST_ROUND_SQL } from '../document/document.service';
+import { APPROVER_LEVELS, DocumentService } from '../document/document.service';
 
 const DAY = 86_400_000;
-
-/** Step s belongs to a seat that user :uid holds today */
-const MY_SEAT_SQL = `s.position_id IN (SELECT up.position_id FROM user_position up WHERE up.user_id = :uid AND ${HELD_TODAY_SQL})`;
 
 @Injectable()
 export class ApprovalService {
@@ -37,15 +34,9 @@ export class ApprovalService {
       this.rows(this.opinionsFor(actor), 'ASC'),
       this.rows(this.returnedTo(actor)),
       this.rows(
-        this.base()
-          .where('d.status = :st', { st: DocumentStatus.IN_APPROVAL })
-          .andWhere(`EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.status = 'waiting' AND ${MY_SEAT_SQL})`, { uid: actor.id }),
+        Document.whereStepAtMySeat(this.base().where('d.status = :st', { st: DocumentStatus.IN_APPROVAL }), StepStatus.WAITING, actor.id),
       ),
-      this.rows(
-        this.base()
-          .where('EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.acted_by = :uid)', { uid: actor.id })
-          .limit(50),
-      ),
+      this.rows(Document.whereActedBy(this.base(), actor.id).limit(50)),
     ]);
     return { waiting, opinions, returned, upcoming, decided };
   }
@@ -277,24 +268,15 @@ export class ApprovalService {
   // ---------------------------------------------------------------- queries
 
   private base() {
-    return this.dataSource.manager
-      .createQueryBuilder(Document, 'd')
-      .innerJoin('d.document_type', 'dt')
-      .innerJoin('d.org_unit', 'ou')
-      .leftJoin('d.creator', 'u')
-      .withDeleted();
+    return Document.withListSummary(this.dataSource.manager.createQueryBuilder(Document, 'd'));
   }
 
   private waitingFor(actor: AuthUser) {
-    return this.base()
-      .where('d.status = :st', { st: DocumentStatus.IN_APPROVAL })
-      .andWhere(`EXISTS (SELECT 1 FROM approval_step s WHERE s.document_id = d.id AND s.status = 'current' AND ${MY_SEAT_SQL})`, { uid: actor.id });
+    return Document.whereStepAtMySeat(this.base().where('d.status = :st', { st: DocumentStatus.IN_APPROVAL }), StepStatus.CURRENT, actor.id);
   }
 
   private opinionsFor(actor: AuthUser) {
-    return this.base()
-      .where('d.status = :st', { st: DocumentStatus.IN_APPROVAL })
-      .andWhere('EXISTS (SELECT 1 FROM document_opinion o WHERE o.document_id = d.id AND o.user_id = :uid AND o.answered_at IS NULL)', { uid: actor.id });
+    return Document.whereOpinionPending(this.base().where('d.status = :st', { st: DocumentStatus.IN_APPROVAL }), actor.id);
   }
 
   private returnedTo(actor: AuthUser) {
@@ -310,12 +292,9 @@ export class ApprovalService {
       .getMany();
     if (!docs.length) return [];
     const m = this.dataSource.manager;
-    const steps = await m
-      .createQueryBuilder(ApprovalStep, 's')
-      .innerJoinAndSelect('s.position', 'p')
-      .where('s.document_id IN (:...ids)', { ids: docs.map((d) => d.id) })
-      .andWhere(`s.round = ${LATEST_ROUND_SQL}`)
-      .getMany();
+    const steps = await ApprovalStep.whereLatestRound(
+      ApprovalStep.withPosition(m.createQueryBuilder(ApprovalStep, 's')).where('s.document_id IN (:...ids)', { ids: docs.map((d) => d.id) }),
+    ).getMany();
     const current = steps.filter((s) => s.status === StepStatus.CURRENT);
     const holders = await this.documents.approversOf(m, [...new Set(current.map((s) => s.position_id))]);
     return docs.map((d) => {
@@ -343,22 +322,17 @@ export class ApprovalService {
   }
 
   private mySteps(m: EntityManager, id: number, actor: AuthUser) {
-    return m
-      .createQueryBuilder(ApprovalStep, 's')
-      .innerJoinAndSelect('s.position', 'p')
-      .where('s.document_id = :id AND s.status = :st', { id, st: StepStatus.CURRENT })
-      .andWhere(MY_SEAT_SQL, { uid: actor.id })
+    return ApprovalStep.whereMySeat(
+      ApprovalStep.withPosition(m.createQueryBuilder(ApprovalStep, 's')).where('s.document_id = :id AND s.status = :st', { id, st: StepStatus.CURRENT }),
+      actor.id,
+    )
       .orderBy('s.id', 'ASC')
       .getMany();
   }
 
   private async primarySeats(m: EntityManager, userIds: number[]) {
     if (!userIds.length) return new Map<number, Position>();
-    const rows = await UserPosition.whereHeldToday(
-      UserPosition.withPositionAndOrgUnit(m.createQueryBuilder(UserPosition, 'up')).where('up.user_id IN (:...ids)', { ids: userIds }),
-    )
-      .orderBy('up.is_primary', 'ASC') // the primary seat comes last, so it wins in the map
-      .getMany();
+    const rows = await UserPosition.wherePrimarySeatsOf(m.createQueryBuilder(UserPosition, 'up'), userIds).getMany(); // the primary seat comes last, so it wins in the map
     return new Map(rows.map((r) => [r.user_id, r.position!]));
   }
 

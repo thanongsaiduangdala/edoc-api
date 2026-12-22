@@ -2,9 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/interfaces/jwt-payload.interface';
-import { HELD_TODAY_SQL } from '../../models/user-position.entity';
+import { DocumentEvent } from '../../models/document-event.entity';
+import { Document } from '../../models/document.entity';
+import { UserPosition } from '../../models/user-position.entity';
 import { ApprovalService } from '../approval/approval.service';
-import { INVOLVED_SQL } from '../document/document.service';
 
 export interface UnitRow {
   id: number;
@@ -29,10 +30,8 @@ export class DashboardService {
    * the executive board and administrators see every unit. Units are counts only, never titles.
    */
   async summary(actor: AuthUser) {
-    const seats: { level: number; org_unit_id: number }[] = await this.dataSource.query(
-      `SELECT p.level, p.org_unit_id FROM user_position up JOIN position p ON p.id = up.position_id
-       WHERE up.user_id = $1 AND p.is_active AND ${HELD_TODAY_SQL}`,
-      [actor.id],
+    const seats = (await UserPosition.whereMyActiveSeats(this.dataSource.manager.createQueryBuilder(UserPosition, 'up'), actor.id).getMany()).map(
+      (s) => ({ level: s.position!.level, org_unit_id: s.position!.org_unit_id }),
     );
     const all = actor.permissions.includes('system:read') || seats.some((s) => s.level <= 1);
     const unitIds = seats.filter((s) => s.level === 2 || s.level === 3).map((s) => s.org_unit_id);
@@ -74,19 +73,7 @@ export class DashboardService {
 
   /** ຕິດຕາມເອກະສານ: the latest activity on documents you are part of */
   private recent(actor: AuthUser) {
-    return this.dataSource
-      .createQueryBuilder()
-      .select('e.id', 'id')
-      .addSelect('e.kind', 'kind')
-      .addSelect('e.user_name', 'user_name')
-      .addSelect('e.target', 'target')
-      .addSelect('e.created_at', 'created_at')
-      .addSelect('d.id', 'document_id')
-      .addSelect('d.title', 'title')
-      .addSelect('d.doc_number', 'doc_number')
-      .from('document_event', 'e')
-      .innerJoin('document', 'd', 'd.id = e.document_id')
-      .where(INVOLVED_SQL, { uid: actor.id })
+    return Document.whereInvolved(DocumentEvent.withDocumentSummary(this.dataSource.manager.createQueryBuilder(DocumentEvent, 'e')), actor.id)
       .orderBy('e.id', 'DESC')
       .limit(10)
       .getRawMany();

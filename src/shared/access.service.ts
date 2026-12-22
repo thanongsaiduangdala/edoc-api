@@ -3,8 +3,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { ROLE_MANAGER_PERMISSION } from '../common/constants/permission-catalog';
 import type { AuthUser } from '../common/interfaces/jwt-payload.interface';
-import { Role, roleHasPermissionSql } from '../models/role.entity';
-import { EFFECTIVE_ROLE_SQL, UserRef } from '../models/user-ref.entity';
+import { Role } from '../models/role.entity';
+import { UserRef } from '../models/user-ref.entity';
 
 @Injectable()
 export class AccessService {
@@ -13,10 +13,12 @@ export class AccessService {
   async effectiveRoleIds(userIds: number[], manager?: EntityManager): Promise<Map<number, number | null>> {
     const map = new Map<number, number | null>();
     if (!userIds.length) return map;
-    const rows: { id: number; role_id: number | null }[] = await (manager ?? this.dataSource.manager).query(
-      `SELECT u.id, ${EFFECTIVE_ROLE_SQL} AS role_id FROM user_ref u WHERE u.id = ANY($1)`,
-      [userIds],
-    );
+    const rows: { id: number; role_id: number | null }[] = await UserRef.selectEffectiveRole(
+      (manager ?? this.dataSource.manager).createQueryBuilder(UserRef, 'u'),
+    )
+      .where('u.id IN (:...ids)', { ids: userIds })
+      .withDeleted()
+      .getRawMany();
     rows.forEach((r) => map.set(Number(r.id), r.role_id == null ? null : Number(r.role_id)));
     return map;
   }
@@ -55,13 +57,7 @@ export class AccessService {
   }
 
   async countRoleManagers(manager?: EntityManager): Promise<number> {
-    const rows: { n: string }[] = await (manager ?? this.dataSource.manager).query(
-      `SELECT count(*) AS n FROM user_ref u
-       WHERE u.deleted_at IS NULL AND u.is_active AND NOT u.is_locked
-         AND ${roleHasPermissionSql(EFFECTIVE_ROLE_SQL, '$1')}`,
-      [ROLE_MANAGER_PERMISSION],
-    );
-    return Number(rows[0]?.n ?? 0);
+    return UserRef.whereActiveUnlockedWithPermission((manager ?? this.dataSource.manager).createQueryBuilder(UserRef, 'u'), ROLE_MANAGER_PERMISSION).getCount();
   }
 
   async assertRoleManagerRemains(manager: EntityManager): Promise<void> {

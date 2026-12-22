@@ -13,6 +13,8 @@ import { AuthSource, OrgUnitKind, PositionSource } from '../common/enums/user-ma
 import { generateTempPassword, hashPassword } from '../common/utils/password.util';
 import { AmountMode } from '../common/enums/document-status.enum';
 import { Secrecy } from '../common/enums/secrecy.enum';
+import { ApprovalRuleService } from '../modules/approval-rule/approval-rule.service';
+import { ApprovalRule } from '../models/approval-rule.entity';
 import { DocumentType } from '../models/document-type.entity';
 import { OrgUnit } from '../models/org-unit.entity';
 import { Permission } from '../models/permission.entity';
@@ -29,6 +31,7 @@ export class SeedService implements OnApplicationBootstrap {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService,
+    private readonly rules: ApprovalRuleService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -38,7 +41,27 @@ export class SeedService implements OnApplicationBootstrap {
       await this.firstAdmin(m);
       await this.documentTypes(m);
       if (this.config.get<string>('SEED_DEMO') === 'true') await this.demo(m);
+      await this.defaultChains(m);
     });
+  }
+
+  /** Default approval chain of the four forms, as in the prototype. Only while no chain exists at all. */
+  private async defaultChains(m: EntityManager) {
+    if ((await m.count(ApprovalRule)) > 0) return;
+    const ceo = await m.findOne(Position, { where: { code: 'CEO', is_active: true } });
+    const board = ceo ? [{ position_ids: [ceo.id] }] : [];
+    const chains: Record<string, { own_level?: number; position_ids?: number[] }[]> = {
+      MEMO: [{ own_level: 3 }, { own_level: 2 }],
+      PROP: [{ own_level: 3 }, { own_level: 2 }, ...board],
+      ORD: [{ own_level: 2 }, ...board],
+      NOTI: [{ own_level: 2 }],
+    };
+    let n = 0;
+    for (const type of await m.find(DocumentType, { where: { code: In(Object.keys(chains)) } })) {
+      await this.rules.setChain(m, type, chains[type.code]);
+      n++;
+    }
+    if (n) this.logger.log(`Created the default approval chain of ${n} forms`);
   }
 
   private async permissions(m: EntityManager) {

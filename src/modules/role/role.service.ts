@@ -5,7 +5,7 @@ import { CreateRoleDto, UpdateRoleDto } from '../../dto/role.dto';
 import { Permission } from '../../models/permission.entity';
 import { Position } from '../../models/position.entity';
 import { Role } from '../../models/role.entity';
-import { EFFECTIVE_ROLE_SQL, UserRef } from '../../models/user-ref.entity';
+import { UserRef } from '../../models/user-ref.entity';
 import { AccessService } from '../../shared/access.service';
 
 export interface RoleView {
@@ -135,16 +135,14 @@ export class RoleService {
 
   private async counts(m?: EntityManager) {
     const mgr = m ?? this.dataSource.manager;
-    const users: { role_id: number; n: string }[] = await mgr.query(
-      `SELECT role_id, count(*) AS n FROM (
-         SELECT ${EFFECTIVE_ROLE_SQL} AS role_id FROM user_ref u WHERE u.deleted_at IS NULL
-       ) x WHERE role_id IS NOT NULL GROUP BY role_id`,
-    );
+    const effective: { id: number; role_id: number | null }[] = await UserRef.selectEffectiveRole(mgr.createQueryBuilder(UserRef, 'u')).getRawMany();
+    const users = new Map<number, number>();
+    for (const r of effective) if (r.role_id != null) users.set(Number(r.role_id), (users.get(Number(r.role_id)) ?? 0) + 1);
     const positions: { role_id: number; n: string }[] = await mgr.query(
       `SELECT role_id, count(*) AS n FROM position WHERE role_id IS NOT NULL GROUP BY role_id`,
     );
     return {
-      users: new Map(users.map((r) => [Number(r.role_id), Number(r.n)])),
+      users,
       positions: new Map(positions.map((r) => [Number(r.role_id), Number(r.n)])),
     };
   }
