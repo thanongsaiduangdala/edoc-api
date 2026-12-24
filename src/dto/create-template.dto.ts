@@ -76,11 +76,12 @@ export class FormAccessDto {
 
 /** A form (ແບບຟອມ): a document type, its starting text (template) and its default approval chain */
 export class CreateFormDto {
-  @ApiProperty({ example: 'MEMO', description: 'Used in document numbers. Cannot be changed later' })
+  @ApiPropertyOptional({ example: 'MEMO', description: 'Left out: made by the system (F001, F002...). Fills {type} in number_format. Cannot be changed later' })
+  @IsOptional()
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
   @IsString()
   @Matches(/^[A-Z0-9_-]{2,10}$/, { message: 'code: 2-10 characters, A-Z, 0-9, - or _' })
-  code: string;
+  code?: string;
 
   @ApiProperty({ example: 'ບັນທຶກຂໍ້ຄວາມ' })
   @Transform(trim)

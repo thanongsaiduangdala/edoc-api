@@ -61,11 +61,13 @@ export class TemplateService {
 
   create(dto: CreateFormDto, actor: AuthUser) {
     return this.dataSource.transaction(async (m) => {
-      if (await m.existsBy(DocumentType, { code: dto.code })) throw new ConflictException(`ລະຫັດ ${dto.code} ມີແລ້ວ · code already used`);
+      if (dto.code && (await m.existsBy(DocumentType, { code: dto.code }))) throw new ConflictException(`ລະຫັດ ${dto.code} ມີແລ້ວ · code already used`);
       const { body, fields, chain, access, ...type } = dto;
+      const code = dto.code || (await this.nextCode(m));
       const saved = await m.save(
         m.create(DocumentType, {
           ...type,
+          code,
           name_en: type.name_en || null,
           category: type.category || null,
           number_format: type.number_format || null,
@@ -76,6 +78,14 @@ export class TemplateService {
       if (chain?.length) await this.rules.setChain(m, saved, chain);
       return this.findOne(saved.id, m);
     });
+  }
+
+  /** A free code for a form made without one: F001, F002... */
+  private async nextCode(m: EntityManager) {
+    let n = (await m.count(DocumentType)) + 1;
+    const code = () => `F${String(n).padStart(3, '0')}`;
+    while (await m.existsBy(DocumentType, { code: code() })) n++;
+    return code();
   }
 
   update(id: number, dto: UpdateFormDto, actor: AuthUser) {
