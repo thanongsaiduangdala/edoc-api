@@ -10,6 +10,7 @@ import { ApprovalService } from '../approval/approval.service';
 export interface UnitRow {
   id: number;
   name_lo: string;
+  name_en: string | null;
   pending: number;
   approved: number;
   over_7: number;
@@ -56,7 +57,7 @@ export class DashboardService {
          SELECT org_unit_id, status, GREATEST(0, floor(extract(epoch FROM now() - submitted_at) / 86400)) AS age
          FROM document WHERE status IN ('in_approval','approved') AND ($1::int[] IS NULL OR org_unit_id = ANY($1))
        )
-       SELECT ou.id, ou.name_lo,
+       SELECT ou.id, ou.name_lo, ou.name_en,
          count(*) FILTER (WHERE x.status = 'in_approval')::int AS pending,
          count(*) FILTER (WHERE x.status = 'approved')::int AS approved,
          count(*) FILTER (WHERE x.status = 'in_approval' AND age > 7)::int AS over_7,
@@ -66,7 +67,7 @@ export class DashboardService {
                count(*) FILTER (WHERE x.status = 'in_approval' AND age BETWEEN 8 AND 14)::int,
                count(*) FILTER (WHERE x.status = 'in_approval' AND age >= 15)::int] AS aging
        FROM x JOIN org_unit ou ON ou.id = x.org_unit_id
-       GROUP BY ou.id, ou.name_lo ORDER BY pending DESC, ou.name_lo`,
+       GROUP BY ou.id, ou.name_lo, ou.name_en ORDER BY pending DESC, ou.name_lo`,
       [ids],
     );
   }

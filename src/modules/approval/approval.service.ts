@@ -11,7 +11,7 @@ import { DocumentEvent, DocumentEventKind } from '../../models/document-event.en
 import { DocumentOpinion } from '../../models/document-opinion.entity';
 import { DocumentType } from '../../models/document-type.entity';
 import { DocumentVersion } from '../../models/document-version.entity';
-import { Document, INVOLVED_SQL } from '../../models/document.entity';
+import { Document, SHARED_SQL, VISIBLE_SQL } from '../../models/document.entity';
 import { Position } from '../../models/position.entity';
 import { UserPosition } from '../../models/user-position.entity';
 import { UserRef } from '../../models/user-ref.entity';
@@ -29,16 +29,17 @@ export class ApprovalService {
   // ---------------------------------------------------------------- lists
 
   async inbox(actor: AuthUser) {
-    const [waiting, opinions, returned, upcoming, decided] = await Promise.all([
+    const [waiting, opinions, returned, shared, upcoming, decided] = await Promise.all([
       actor.permissions.includes('docs:approve') ? this.rows(this.waitingFor(actor), 'ASC') : [],
       this.rows(this.opinionsFor(actor), 'ASC'),
       this.rows(this.returnedTo(actor)),
+      this.rows(this.base().where(SHARED_SQL, { uid: actor.id }).limit(50)),
       this.rows(
         Document.whereStepAtMySeat(this.base().where('d.status = :st', { st: DocumentStatus.IN_APPROVAL }), StepStatus.WAITING, actor.id),
       ),
       this.rows(Document.whereActedBy(this.base(), actor.id).limit(50)),
     ]);
-    return { waiting, opinions, returned, upcoming, decided };
+    return { waiting, opinions, returned, shared, upcoming, decided };
   }
 
   /** Numbers for the menu badge and the bell */
@@ -51,12 +52,12 @@ export class ApprovalService {
     return { waiting, opinions, returned, total: waiting + opinions + returned };
   }
 
-  /** ເອກະສານທັງໝົດ: all you wrote, approve, approved or were asked about. system:read also sees every submitted document. */
+  /** ເອກະສານທັງໝົດ: all you wrote, approve, approved or were asked about, those shared with you and sent Public / Internal ones. system:read also sees every submitted document. */
   async findVisible(q: FindVisibleDocumentsDto, actor: AuthUser) {
     const qb = this.base()
       .where(
         new Brackets((w) => {
-          w.where(INVOLVED_SQL, { uid: actor.id });
+          w.where(VISIBLE_SQL, { uid: actor.id });
           if (actor.permissions.includes('system:read')) w.orWhere(`d.status <> 'draft'`);
         }),
       )
@@ -72,7 +73,9 @@ export class ApprovalService {
             .orWhere('d.doc_number ILIKE :s', { s })
             .orWhere('u.full_name ILIKE :s', { s })
             .orWhere('dt.name_lo ILIKE :s', { s })
-            .orWhere('ou.name_lo ILIKE :s', { s }),
+            .orWhere('dt.name_en ILIKE :s', { s })
+            .orWhere('ou.name_lo ILIKE :s', { s })
+            .orWhere('ou.name_en ILIKE :s', { s }),
         ),
       );
     }
@@ -102,6 +105,7 @@ export class ApprovalService {
           display_name: u.display_name,
           title: held.get(u.id)?.title ?? null,
           org_unit: held.get(u.id)?.org_unit?.name_lo ?? null,
+          org_unit_en: held.get(u.id)?.org_unit?.name_en ?? null,
         })),
     };
   }
@@ -118,11 +122,14 @@ export class ApprovalService {
       doc.status === DocumentStatus.IN_APPROVAL ? this.mySteps(m, id, actor) : [],
     ]);
     const can = (p: string) => actor.permissions.includes(p);
+    // approvers' notes and opinions stay between the people involved; a shared commenter sees the plain comments
+    const full = doc.access === 'full';
+    const reads = (kind: DocumentEventKind) => full || (doc.access === 'comment' && kind === DocumentEventKind.COMMENT);
     const deciding = steps.length > 0 && can('docs:approve');
     return {
       ...doc,
-      events,
-      opinions: opinions.map((o) => ({
+      events: events.filter((e) => full || e.kind !== DocumentEventKind.SHARE).map((e) => (reads(e.kind) ? e : { ...e, text: null })),
+      opinions: (full ? opinions : []).map((o) => ({
         id: o.id,
         user_id: o.user_id,
         full_name: o.user?.full_name ?? null,
@@ -139,7 +146,8 @@ export class ApprovalService {
         reassign: (deciding && can('docs:forward')) || (doc.status === DocumentStatus.IN_APPROVAL && can('system:update')),
         ask: deciding,
         answer: can('docs:opinion') && doc.status === DocumentStatus.IN_APPROVAL && opinions.some((o) => o.user_id === actor.id && !o.answered_at),
-        comment: doc.status !== DocumentStatus.DRAFT,
+        comment: doc.status !== DocumentStatus.DRAFT && doc.access !== 'view',
+        share: doc.creator.id === actor.id && doc.status !== DocumentStatus.CANCELLED,
       },
     };
   }
@@ -259,6 +267,7 @@ export class ApprovalService {
 
   async comment(id: number, text: string, actor: AuthUser) {
     const seen = await this.documents.findOne(id, actor); // refused when the actor may not see it
+    if (seen.access === 'view') throw new ForbiddenException('ທ່ານເບິ່ງໄດ້ຢ່າງດຽວ · you can only view this document');
     if (seen.status === DocumentStatus.DRAFT) throw new BadRequestException('Submit the document first');
     const m = this.dataSource.manager;
     await this.documents.log(m, await m.findOneByOrFail(Document, { id }), actor, DocumentEventKind.COMMENT, { text });
@@ -286,7 +295,7 @@ export class ApprovalService {
   /** Table rows: where each document is now, who has it and for how long */
   private async rows(qb: SelectQueryBuilder<Document>, dir: 'ASC' | 'DESC' = 'DESC') {
     const docs = await qb
-      .select(['d', 'dt.id', 'dt.name_lo', 'ou.id', 'ou.name_lo', 'u.id', 'u.full_name', 'u.display_name'])
+      .select(['d', 'dt.id', 'dt.name_lo', 'dt.name_en', 'ou.id', 'ou.name_lo', 'ou.name_en', 'u.id', 'u.full_name', 'u.display_name'])
       .orderBy('d.updated_at', dir)
       .addOrderBy('d.id', dir)
       .getMany();
@@ -308,7 +317,9 @@ export class ApprovalService {
         secrecy_label: SECRECY_LABELS[d.secrecy],
         is_urgent: d.is_urgent,
         document_type: d.document_type!.name_lo,
+        document_type_en: d.document_type!.name_en,
         org_unit: d.org_unit!.name_lo,
+        org_unit_en: d.org_unit!.name_en,
         creator: d.creator ? d.creator.display_name || d.creator.full_name : null,
         submitted_at: d.submitted_at,
         updated_at: d.updated_at,

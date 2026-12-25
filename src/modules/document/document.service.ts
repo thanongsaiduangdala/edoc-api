@@ -17,6 +17,7 @@ import { POSITION_LEVEL_LABELS } from '../../common/enums/user-management.enum';
 import type { AuthUser } from '../../common/interfaces/jwt-payload.interface';
 import { paginate } from '../../common/interfaces/pagination.interface';
 import { hashPassword, verifyPassword } from '../../common/utils/password.util';
+import type { ShareDto } from '../../dto/create-document-access.dto';
 import { CreateDocumentDto, RouteStepDto } from '../../dto/create-document.dto';
 import { SubmitDocumentDto } from '../../dto/submit-document.dto';
 import { FindDocumentsDto, PreviewDocumentDto, UpdateDocumentDto } from '../../dto/update-document.dto';
@@ -24,13 +25,15 @@ import { ApprovalStep } from '../../models/approval-step.entity';
 import { DocumentEvent, DocumentEventKind } from '../../models/document-event.entity';
 import { DocumentType } from '../../models/document-type.entity';
 import { DocumentVersion } from '../../models/document-version.entity';
-import { Document } from '../../models/document.entity';
+import { SharePermission } from '../../models/document-access.entity';
+import { Document, INVOLVED_SQL, VISIBLE_SQL } from '../../models/document.entity';
 import { OrgUnit } from '../../models/org-unit.entity';
 import { Position } from '../../models/position.entity';
 import { Template } from '../../models/template.entity';
 import { ApprovalRuleService } from '../approval-rule/approval-rule.service';
 import { UserPosition } from '../../models/user-position.entity';
 import { UserRef } from '../../models/user-ref.entity';
+import { DocumentAccessService } from '../document-access/document-access.service';
 import { canUseForm, DocumentTypeService } from '../document-type/document-type.service';
 import { FolderService } from '../folder/folder.service';
 import { DocumentNumberService } from './document-number.service';
@@ -40,6 +43,9 @@ export const MERGE_FIELDS = ['{User_Name}', '{Position}', '{Department}', '{Curr
 
 /** Seats that can sign a route: executive board (1), department (2), unit or section (3) */
 export const APPROVER_LEVELS = [1, 2, 3];
+
+/** full = creator, route, opinion givers, administrators · comment / view = shared with them, or an open class */
+export type Access = 'full' | 'comment' | 'view';
 
 export interface Author {
   position: Position | null;
@@ -61,6 +67,7 @@ export class DocumentService {
     private readonly folders: FolderService,
     private readonly numbers: DocumentNumberService,
     private readonly rules: ApprovalRuleService,
+    private readonly access: DocumentAccessService,
   ) {}
 
   // ---------------------------------------------------------------- create page
@@ -68,12 +75,13 @@ export class DocumentService {
   /** Everything the create page (prototype step 1) needs, in one call */
   async createOptions(actor: AuthUser) {
     const m = this.dataSource.manager;
-    const [user, seats, units, folders, candidates] = await Promise.all([
+    const [user, seats, units, folders, candidates, shareCandidates] = await Promise.all([
       m.findOne(UserRef, { where: { id: actor.id } }),
       this.seatsOf(m, actor.id),
       m.find(OrgUnit, { where: { is_active: true }, order: { code: 'ASC' } }),
       this.folders.visibleTo(actor),
       this.approverCandidates(m),
+      this.access.candidates(m, actor.id),
     ]);
     // forms the person may use (ໃຜໃຊ້ແບບຟອມນີ້ໄດ້)
     const types = await this.types.findActive({ userId: actor.id, unitIds: seats.map((s) => s.position!.org_unit_id) });
@@ -105,12 +113,12 @@ export class DocumentService {
         label: SECRECY_LABELS[s],
         rank: SECRECY_RANK[s],
         needs_access_code: CODE_REQUIRED.includes(s),
-        allowed: SECRECY_RANK[s] <= actor.clearance,
       })),
       doc_levels: Object.entries(DOC_LEVEL_LABELS).map(([v, label]) => ({ value: Number(v), label })),
       currencies: CURRENCIES,
       folders,
       approver_candidates: candidates,
+      share_candidates: shareCandidates,
       merge_fields: MERGE_FIELDS,
     };
   }
@@ -143,7 +151,6 @@ export class DocumentService {
       const author = await this.resolveAuthor(m, actor, dto.position_id, dto.org_unit_id);
       this.assertFormAllowed(type, author, actor);
       const secrecy = dto.secrecy ?? type.secrecy;
-      this.assertClearance(actor, secrecy);
       if (CODE_REQUIRED.includes(secrecy) && !dto.access_code) {
         throw new BadRequestException('ຕັ້ງລະຫັດເປີດເອກະສານ (4–12 ຕົວ) · access_code is required for this secrecy class');
       }
@@ -163,7 +170,7 @@ export class DocumentService {
           title: dto.title,
           status: DocumentStatus.DRAFT,
           secrecy,
-          access_code_hash: dto.access_code ? await hashPassword(dto.access_code) : null,
+          access_code_hash: CODE_REQUIRED.includes(secrecy) ? await hashPassword(dto.access_code!) : null,
           doc_level: dto.doc_level ?? 4,
           is_urgent: dto.is_urgent ?? false,
           amount: money.amount,
@@ -189,6 +196,7 @@ export class DocumentService {
       await m.update(Document, { id: doc.id }, { current_version_id: v.id });
 
       if (dto.route) await this.saveRoute(m, doc, dto.route, 1);
+      if (dto.shares) await this.saveShares(m, doc, dto.shares, actor);
       if (dto.submit) await this.submitIn(m, doc.id, actor);
       return doc.id;
     });
@@ -231,16 +239,20 @@ export class DocumentService {
       .where('d.id = :id', { id })
       .getOne();
     if (!d) throw new NotFoundException(`Document ${id} not found`);
-    await this.assertCanView(m, d, actor);
+    const access = await this.accessOf(m, d, actor);
+    if (!access) throw new NotFoundException(`Document ${id} not found`);
     const locked = d.created_by !== actor.id && !!d.access_code_hash && accessCode === undefined;
     if (!locked) await this.assertAccessCode(d, actor, accessCode);
-    const route = await this.routeView(m, d.id);
+    const full = access === 'full';
+    const [route, shares] = await Promise.all([this.routeView(m, d.id), full ? this.access.list(m, d.id) : []]);
+    // what approvers write to each other stays between the people involved
+    if (!full) route.forEach((s) => s.seats.forEach((x) => (x.comment = null)));
     const versions = await m.find(DocumentVersion, {
       where: { document_id: d.id },
       order: { version_no: 'DESC' },
       select: { id: true, version_no: true, version_label: true, change_note: true, edited_by: true, created_at: true },
     });
-    return { ...this.view(d, !locked), locked, route, versions };
+    return { ...this.view(d, !locked), locked, access, shares, route, versions };
   }
 
   async update(id: number, dto: UpdateDocumentDto, actor: AuthUser) {
@@ -253,11 +265,9 @@ export class DocumentService {
         doc.org_unit_id = author.unit.id;
       }
       if (dto.title !== undefined) doc.title = dto.title;
-      if (dto.secrecy !== undefined) {
-        this.assertClearance(actor, dto.secrecy);
-        doc.secrecy = dto.secrecy;
-      }
-      if (dto.access_code) doc.access_code_hash = await hashPassword(dto.access_code);
+      if (dto.secrecy !== undefined) doc.secrecy = dto.secrecy;
+      if (!CODE_REQUIRED.includes(doc.secrecy)) doc.access_code_hash = null;
+      else if (dto.access_code) doc.access_code_hash = await hashPassword(dto.access_code);
       if (CODE_REQUIRED.includes(doc.secrecy) && !doc.access_code_hash) {
         throw new BadRequestException('ຕັ້ງລະຫັດເປີດເອກະສານ (4–12 ຕົວ) · access_code is required for this secrecy class');
       }
@@ -314,8 +324,26 @@ export class DocumentService {
       }
       await m.save(doc);
       if (dto.route) await this.saveRoute(m, doc, dto.route, await this.planRound(m, doc));
+      if (dto.shares) await this.saveShares(m, doc, dto.shares, actor);
     });
     return this.findOne(id, actor);
+  }
+
+  /** The creator can change the sharing at any time, also when the document itself can no longer be edited */
+  async setShares(id: number, shares: ShareDto[], actor: AuthUser) {
+    await this.dataSource.transaction(async (m) => {
+      const doc = await m.findOne(Document, { where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!doc || !(await this.accessOf(m, doc, actor))) throw new NotFoundException(`Document ${id} not found`);
+      if (doc.created_by !== actor.id) throw new ForbiddenException('ສະເພາະຜູ້ສ້າງປ່ຽນການແບ່ງປັນໄດ້ · only the creator can change the sharing');
+      if (doc.status === DocumentStatus.CANCELLED) throw new ConflictException('A cancelled document cannot be shared');
+      await this.saveShares(m, doc, shares, actor);
+    });
+    return this.findOne(id, actor);
+  }
+
+  private async saveShares(m: EntityManager, doc: Document, shares: ShareDto[], actor: AuthUser) {
+    const target = await this.access.replace(m, doc, shares, actor.id);
+    if (target) await this.log(m, doc, actor, DocumentEventKind.SHARE, { target });
   }
 
   async submit(id: number, dto: SubmitDocumentDto, actor: AuthUser) {
@@ -638,12 +666,6 @@ export class DocumentService {
     return type;
   }
 
-  private assertClearance(actor: AuthUser, secrecy: Secrecy) {
-    if (SECRECY_RANK[secrecy] > actor.clearance) {
-      throw new ForbiddenException(`ບົດບາດຂອງທ່ານສ້າງເອກະສານຊັ້ນ "${SECRECY_LABELS[secrecy]}" ບໍ່ໄດ້ · your clearance is too low for this class`);
-    }
-  }
-
   private money(type: DocumentType, amount: number | null | undefined, currency: string | null | undefined) {
     const hasAmount = amount !== undefined && amount !== null;
     if (type.amount_mode === AmountMode.NO && hasAmount) throw new BadRequestException(`${type.name_lo} does not carry an amount`);
@@ -662,12 +684,15 @@ export class DocumentService {
     return doc;
   }
 
-  private async assertCanView(m: EntityManager, d: Document, actor: AuthUser) {
-    if (d.created_by === actor.id) return;
-    if (actor.permissions.includes('system:read')) return;
+  /** What this person may do with the document, null when they may not open it */
+  private async accessOf(m: EntityManager, d: Document, actor: AuthUser): Promise<Access | null> {
+    if (d.created_by === actor.id || actor.permissions.includes('system:read')) return 'full';
+    const may = (sql: string) =>
+      m.createQueryBuilder(Document, 'd').where('d.id = :id', { id: d.id }).andWhere(sql, { uid: actor.id }).getExists();
     // people in the route, or asked for an opinion, may open it whatever its class
-    if (await Document.whereInvolved(m.createQueryBuilder(Document, 'd').where('d.id = :id', { id: d.id }), actor.id).getExists()) return;
-    throw new NotFoundException(`Document ${d.id} not found`);
+    if (await may(INVOLVED_SQL)) return 'full';
+    if (!(await may(VISIBLE_SQL))) return null;
+    return (await this.access.permissionOf(m, d.id, actor.id)) === SharePermission.COMMENT ? 'comment' : 'view';
   }
 
   // ---------------------------------------------------------------- merge & views

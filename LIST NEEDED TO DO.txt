@@ -1,3 +1,6 @@
-ADD ALL JOIN/RELATIONSHIP CODE INSIDE THE models folder file code.
+parking brake needs to be on park when loading game
+For APU starter, make it so there is no ON OFF when highlighted
 
-Navicat, DBeaver
+all knobe turn the wrong way
+
+off(y = 35.0)  ->  BRT(y = 95.0)

@@ -40,7 +40,10 @@ export class SeedService implements OnApplicationBootstrap {
       await this.roles(m);
       await this.firstAdmin(m);
       await this.documentTypes(m);
-      if (this.config.get<string>('SEED_DEMO') === 'true') await this.demo(m);
+      if (this.config.get<string>('SEED_DEMO') === 'true') {
+        await this.demo(m);
+        await this.moreDemoPeople(m);
+      }
       await this.defaultChains(m);
     });
   }
@@ -330,5 +333,72 @@ export class SeedService implements OnApplicationBootstrap {
       );
     }
     this.logger.log('Loaded the demo org chart, positions and 6 demo users (password from DEMO_PASSWORD, default Apb@2026)');
+  }
+
+  /** 12 more demo people (from the prototype's list), added once, also to a database that already has the first six */
+  private async moreDemoPeople(m: EntityManager) {
+    const hq = await m.findOne(OrgUnit, { where: { code: 'HQ' } });
+    // [employee code, name, email, unit, position code, title, level, code of the seat it reports to]
+    const people: [string, string, string, string, string, string, number, string][] = [
+      ['107', 'Phet Inthavong', 'phet.i@example.com', 'IT', 'ITS1', 'Head of IT Infrastructure Section', 3, 'HIT'],
+      ['108', 'Nilandone Insiri', 'nilandone.i@example.com', 'IT', 'ITS2', 'Head of Banking Systems Section', 3, 'HIT'],
+      ['109', 'Kham Sipaseuth', 'kham.s@example.com', 'FIN', 'FINS1', 'Head of Accounting Section', 3, 'HFIN'],
+      ['110', 'Vilay Sihalath', 'vilay.s@example.com', 'LEG', 'HLEG', 'Head of Legal Department', 2, 'CEO'],
+      ['111', 'Dao Manivong', 'dao.m@example.com', 'LEG', 'LEGS1', 'Head of Contracts Section', 3, 'HLEG'],
+      ['112', 'Noy Phommachanh', 'noy.p@example.com', 'OPS', 'HOPS', 'Head of Operations Department', 2, 'CEO'],
+      ['113', 'Anou Phonsavanh', 'anou.p@example.com', 'OPS', 'OPSS1', 'Head of Payments Section', 3, 'HOPS'],
+      ['114', 'Sengdao Vongxay', 'sengdao.v@example.com', 'VTE', 'HVTE', 'Vientiane Branch Manager', 2, 'CEO'],
+      ['115', 'Sida Chanthavong', 'sida.c@example.com', 'SEC', 'HSEC', 'Head of Secretariat', 2, 'CEO'],
+      ['116', 'Souksavanh Phommavong', 'souksavanh.p@example.com', 'FIN', 'FINO', 'Finance Officer', 4, 'HFIN'],
+      ['117', 'Malee Chanthala', 'malee.c@example.com', 'LEG', 'LEGO', 'Legal Officer', 4, 'HLEG'],
+      ['118', 'Xay Silavong', 'xay.s@example.com', 'OPS', 'OPSO', 'Operations Officer', 4, 'HOPS'],
+    ];
+    const known = await m.exists(UserRef, {
+      where: [{ email: In(people.map((p) => p[2])) }, { employee_code: In(people.map((p) => p[0])) }],
+      withDeleted: true,
+    });
+    if (!hq || known || (await m.existsBy(Position, { code: In(people.map((p) => p[4])) }))) return;
+
+    for (const [code, name_lo, name_en] of [
+      ['LEG', 'ພະແນກກົດໝາຍ', 'Legal Department'],
+      ['OPS', 'ພະແນກປະຕິບັດງານ', 'Operations Department'],
+    ]) {
+      if (!(await m.existsBy(OrgUnit, { code }))) await m.save(m.create(OrgUnit, { code, parent_id: hq.id, name_lo, name_en, kind: OrgUnitKind.DEPARTMENT }));
+    }
+    const units = new Map((await m.find(OrgUnit)).map((u) => [u.code, u.id]));
+    const seats = new Map((await m.find(Position)).map((p) => [p.code, p.id]));
+    const roles = new Map((await m.find(Role)).map((r) => [r.code, r.id]));
+    const password_hash = await hashPassword(this.config.get<string>('DEMO_PASSWORD') || 'Apb@2026');
+    for (const [employee_code, full_name, email, unit, code, title, level, reports] of people) {
+      if (!units.has(unit)) continue;
+      const seat = await m.save(
+        m.create(Position, {
+          code,
+          org_unit_id: units.get(unit)!,
+          reports_to_position_id: seats.get(reports) ?? null,
+          title,
+          level,
+          is_c_level: false,
+          role_id: roles.get(defaultRoleCodeForLevel(level) ?? '') ?? null,
+        }),
+      );
+      seats.set(code, seat.id);
+      const user = await m.save(
+        m.create(UserRef, {
+          employee_code,
+          full_name,
+          phone: `+856 20 5551 0${employee_code}`,
+          email,
+          password_hash,
+          password_changed_at: new Date(),
+          auth_source: AuthSource.LOCAL,
+          synced_at: new Date(),
+        }),
+      );
+      await m.save(
+        m.create(UserPosition, { user_id: user.id, position_id: seat.id, start_date: '2025-01-01', is_primary: true, is_acting: false, source: PositionSource.HRMS }),
+      );
+    }
+    this.logger.log(`Added ${people.length} more demo people`);
   }
 }

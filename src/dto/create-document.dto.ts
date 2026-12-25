@@ -22,6 +22,7 @@ import {
 } from 'class-validator';
 import { CURRENCIES, DocumentDirection } from '../common/enums/document-status.enum';
 import { Secrecy } from '../common/enums/secrecy.enum';
+import { ShareDto } from './create-document-access.dto';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toUpperCase() : value);
@@ -74,7 +75,7 @@ export class CreateDocumentDto {
   @IsEnum(Secrecy)
   secrecy?: Secrecy;
 
-  @ApiPropertyOptional({ example: 'K9x2', description: 'ລະຫັດເປີດເອກະສານ, 4-12 characters. Required for strictly_secret and board_only.' })
+  @ApiPropertyOptional({ example: 'K9x2', description: 'ລະຫັດເປີດເອກະສານ, 4-12 characters. Required for strictly_secret, ignored for other classes.' })
   @IsOptional()
   @IsString()
   @Length(4, 12)
@@ -137,6 +138,15 @@ export class CreateDocumentDto {
   @ValidateNested({ each: true })
   @Type(() => RouteStepDto)
   route?: RouteStepDto[];
+
+  @ApiPropertyOptional({ type: [ShareDto], description: 'ແບ່ງປັນ · people who may open the document besides its route. On update: left out = unchanged' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ArrayUnique((s: ShareDto) => s.user_id)
+  @ValidateNested({ each: true })
+  @Type(() => ShareDto)
+  shares?: ShareDto[];
 
   @ApiPropertyOptional({ default: false, description: 'true = save and submit in one call (ສົ່ງອະນຸມັດ). false = save as draft.' })
   @IsOptional()

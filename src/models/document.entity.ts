@@ -33,6 +33,16 @@ export const INVOLVED_SQL = `(d.created_by = :uid
     OR EXISTS (SELECT 1 FROM approval_step s JOIN user_position up ON up.position_id = s.position_id
                WHERE s.document_id = d.id AND s.round = ${LATEST_ROUND_SQL} AND up.user_id = :uid AND ${HELD_TODAY_SQL}))))`;
 
+/** The creator shared document d with user :uid, drafts included */
+export const SHARED_SQL = `(d.status <> 'cancelled' AND EXISTS (SELECT 1 FROM document_access da WHERE da.document_id = d.id AND da.user_id = :uid))`;
+
+/**
+ * User :uid may open document d. Prototype v126: once sent, Public and Internal are open to everyone;
+ * Confidential and Restricted only to the people involved and those the creator shared it with.
+ */
+export const VISIBLE_SQL = `(${INVOLVED_SQL} OR ${SHARED_SQL}
+  OR (d.secrecy IN ('public','internal') AND d.status NOT IN ('draft','cancelled')))`;
+
 /** Never hard-deleted: cancelling sets status = cancelled */
 @Entity('document')
 @Check(
@@ -40,7 +50,8 @@ export const INVOLVED_SQL = `(d.created_by = :uid
   `"status" IN ('draft','registered','intake_rejected','in_approval','returned','rejected','approved','replied','archived','cancelled')`,
 )
 @Check('ck_document_direction', `"direction" IN ('internal','inbound','outbound')`)
-@Check('ck_document_secrecy', `"secrecy" IN ('public','internal','confidential','strictly_secret','board_only')`)
+// sync compares checks by name only: rename one when its rule changes
+@Check('ck_document_secrecy_v2', `"secrecy" IN ('public','internal','confidential','strictly_secret')`)
 @Check('ck_document_level', `"doc_level" BETWEEN 0 AND 4`)
 @Check('ck_document_currency', `("amount" IS NULL AND "currency" IS NULL) OR ("amount" IS NOT NULL AND "currency" IS NOT NULL)`)
 @Index('uq_document_doc_number', ['doc_number'], { unique: true, where: '"doc_number" IS NOT NULL' })

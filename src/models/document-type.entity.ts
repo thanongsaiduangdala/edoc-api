@@ -7,7 +7,8 @@ import type { Template } from './template.entity';
 export const DEFAULT_NUMBER_FORMAT = 'APB/{unit}/{year}/{seq}';
 
 @Entity('document_type')
-@Check('ck_document_type_secrecy', `"secrecy" IN ('public','internal','confidential','strictly_secret','board_only')`)
+// sync compares checks by name only: rename one when its rule changes
+@Check('ck_document_type_secrecy_v2', `"secrecy" IN ('public','internal','confidential','strictly_secret')`)
 @Check('ck_document_type_signature', `"signature_method" IN ('pin_otp','pki','none')`)
 @Check('ck_document_type_amount_mode', `"amount_mode" IN ('yes','no','sometimes')`)
 @Index('uq_document_type_catalog_code', ['catalog_code'], { unique: true, where: '"catalog_code" IS NOT NULL' })

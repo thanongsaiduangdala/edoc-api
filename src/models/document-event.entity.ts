@@ -14,6 +14,8 @@ export enum DocumentEventKind {
   COMMENT = 'comment',
   OPINION_ASK = 'opinion_ask',
   OPINION = 'opinion',
+  /** the creator changed who it is shared with */
+  SHARE = 'share',
 }
 
 /**
@@ -22,8 +24,8 @@ export enum DocumentEventKind {
  */
 @Entity('document_event')
 @Check(
-  'ck_document_event_kind',
-  `"kind" IN ('submit','approve','reject','return','step_back','reassign','comment','opinion_ask','opinion')`,
+  'ck_document_event_kind_v2', // sync compares checks by name only: rename it when the rule changes
+  `"kind" IN ('submit','approve','reject','return','step_back','reassign','comment','opinion_ask','opinion','share')`,
 )
 @Index('ix_document_event_document', ['document_id', 'id'])
 export class DocumentEvent {

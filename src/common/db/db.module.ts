@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ApprovalRuleStep } from '../../models/approval-rule-step.entity';
 import { ApprovalRule } from '../../models/approval-rule.entity';
 import { ApprovalStep } from '../../models/approval-step.entity';
+import { DocumentAccess } from '../../models/document-access.entity';
 import { DocumentEvent } from '../../models/document-event.entity';
 import { DocumentOpinion } from '../../models/document-opinion.entity';
 import { DocumentType } from '../../models/document-type.entity';
@@ -36,6 +37,7 @@ export const ENTITIES = [
   ApprovalStep,
   DocumentEvent,
   DocumentOpinion,
+  DocumentAccess,
 ];
 
 const typeOrmFeature = TypeOrmModule.forFeature(ENTITIES);

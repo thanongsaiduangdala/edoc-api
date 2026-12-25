@@ -22,7 +22,7 @@ export class ApprovalController {
 
   @Get('inbox')
   @RequirePermissions('docs:read')
-  @ApiOperation({ summary: 'ກ່ອງເຂົ້າ: waiting for you, opinions asked of you, returned to you, your later steps, and what you decided' })
+  @ApiOperation({ summary: 'ກ່ອງເຂົ້າ: waiting for you, opinions asked of you, returned to you, shared with you, your later steps, and what you decided' })
   inbox(@CurrentUser() actor: AuthUser) {
     return this.service.inbox(actor);
   }
@@ -36,7 +36,7 @@ export class ApprovalController {
 
   @Get('documents')
   @RequirePermissions('docs:read')
-  @ApiOperation({ summary: 'ເອກະສານທັງໝົດ: every document you are part of (system:read sees all submitted documents)' })
+  @ApiOperation({ summary: 'ເອກະສານທັງໝົດ: every document you may open (system:read sees all submitted documents)' })
   findVisible(@Query() q: FindVisibleDocumentsDto, @CurrentUser() actor: AuthUser) {
     return this.service.findVisible(q, actor);
   }

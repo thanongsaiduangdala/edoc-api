@@ -153,7 +153,7 @@ export class TemplateService {
       label: c.own_level != null ? (c.own_level === 3 ? 'ຫົວໜ້າໜ່ວຍ (ພະແນກຂອງຜູ້ສ້າງ)' : 'ຫົວໜ້າພະແນກ (ພະແນກຂອງຜູ້ສ້າງ)') : null,
       positions: (c.position_ids ?? []).map((id) => {
         const p = byId.get(id);
-        return { id, code: p?.code ?? null, title: p?.title ?? null, level: p?.level ?? null, org_unit: p?.org_unit?.name_lo ?? null, is_active: p?.is_active ?? false };
+        return { id, code: p?.code ?? null, title: p?.title ?? null, level: p?.level ?? null, org_unit: p?.org_unit?.name_lo ?? null, org_unit_en: p?.org_unit?.name_en ?? null, is_active: p?.is_active ?? false };
       }),
     }));
   }

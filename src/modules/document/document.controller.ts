@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/roles.decorator';
 import type { AuthUser } from '../../common/interfaces/jwt-payload.interface';
 import { withMessage } from '../../common/Interceptors/response.interceptor';
+import { SetSharesDto } from '../../dto/create-document-access.dto';
 import { CreateDocumentDto } from '../../dto/create-document.dto';
 import { SubmitDocumentDto } from '../../dto/submit-document.dto';
 import { FindDocumentsDto, PreviewDocumentDto, UpdateDocumentDto } from '../../dto/update-document.dto';
@@ -75,6 +76,13 @@ export class DocumentController {
   @ApiOperation({ summary: 'Send into approval (ສົ່ງອະນຸມັດ): issues the number and makes the first step current' })
   async submit(@Param('id', ParseIntPipe) id: number, @Body() dto: SubmitDocumentDto, @CurrentUser() actor: AuthUser) {
     return withMessage('ສົ່ງອະນຸມັດແລ້ວ · Document submitted', await this.service.submit(id, dto, actor));
+  }
+
+  @Put(':id/shares')
+  @RequirePermissions('docs:update')
+  @ApiOperation({ summary: 'Set who the document is shared with (ແບ່ງປັນ). Creator only, also after it was submitted.' })
+  async setShares(@Param('id', ParseIntPipe) id: number, @Body() dto: SetSharesDto, @CurrentUser() actor: AuthUser) {
+    return withMessage('ບັນທຶກການແບ່ງປັນແລ້ວ · Sharing saved', await this.service.setShares(id, dto.shares, actor));
   }
 
   @Delete(':id')

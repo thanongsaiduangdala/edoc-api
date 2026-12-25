@@ -5,7 +5,7 @@ Swagger: `/docs` → tags **Documents**, **Document types**, **Folders**.
 
 | Method | Path | Permission | What |
 |---|---|---|---|
-| GET | `/documents/new` | `docs:create` | Everything the page needs in one call: your seats (ຜູ້ສ້າງ), departments, document types with their active template (ແບບຟອມ), secrecy classes with `allowed` for your clearance, document levels, currencies, folders, approver candidates with current holders |
+| GET | `/documents/new` | `docs:create` | Everything the page needs in one call: your seats (ຜູ້ສ້າງ), departments, document types with their active template (ແບບຟອມ), secrecy classes, document levels, currencies, folders, approver candidates with current holders, people it can be shared with |
 | GET | `/documents/new/preview?document_type_id=&position_id=&org_unit_id=&title=` | `docs:create` | Peeks at the next number (not reserved) and returns the template filled with your details |
 | POST | `/documents` | `docs:create` | Creates a draft with version v0.1 and the planned route. `submit: true` also sends it into approval |
 | GET | `/documents` | `docs:read` | Your documents (`status`, `document_type_id`, `folder_id` (0 = ທົ່ວໄປ), `search`, paging) |
@@ -44,8 +44,11 @@ Each `route` entry is one step; several seats in one step sign at the same time 
 
 - **Author**: `position_id` must be a seat you hold today (default: your primary seat). Executive-board seats (level ≤ 1)
   and users without a seat may pick another department; everyone else creates for their own department.
-- **Secrecy**: default is the type's. You can only use classes up to your role's clearance (`secrecy_levels[].allowed`).
-  `strictly_secret` and `board_only` need `access_code` (4–12 characters, stored as a scrypt hash, never returned).
+- **Secrecy**: default is the type's; every creator may use every class. Once sent, `public` and `internal` can be opened by everyone
+  with `docs:read`; `confidential` and `strictly_secret` only by the creator, the route, people asked for an opinion, people it is shared with
+  and administrators (`system:read`). `strictly_secret` also needs `access_code` (4–12 characters, stored as a scrypt hash, never returned).
+- **Sharing**: `shares` (`[{ "user_id": 3, "permission": "view" | "comment" }]`) on create and update, or `PUT /documents/:id/shares` at any time
+  (creator only). It replaces the whole list. People need `docs:review` or `docs:opinion`. A shared draft can be opened too; comments start after submit.
 - **Amount**: follows `document_type.amount_mode` (yes = required, no = not allowed). `currency` is required with an amount.
 - **Route**: seats of level 1–3, active, no duplicates, not your own seat. Submit needs at least one step and every seat must have a holder today.
 - **Number** (ເລກທີ): issued on submit, one locked counter per (department, type, year), format from `document_type.number_format`
